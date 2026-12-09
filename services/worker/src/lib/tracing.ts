@@ -55,9 +55,10 @@ export function recordStages(t: Timing) {
   const stages: [string, number | undefined, number | undefined][] = [
     ["queue.wait", num("enqueuedAt"), num("pickedAt")],
     ["terminal.ready", num("pickedAt"), num("readyAt")],
-    // First output ~ the program is running: start of the container until then.
-    ["container.start", num("dockerSpawnAt"), num("firstOutputAt") ?? num("exitAt")],
-    ["program.run", num("firstOutputAt"), num("exitAt")],
+    // Fresh containers report the exact moment the program was exec'd (programStartAt);
+    // warm ones fall back to first output.
+    ["container.start", num("dockerSpawnAt"), num("programStartAt") ?? num("firstOutputAt") ?? num("exitAt")],
+    ["program.run", num("programStartAt") ?? num("firstOutputAt"), num("exitAt")],
   ];
   const parent = context.active();
   for (const [name, start, end] of stages) {

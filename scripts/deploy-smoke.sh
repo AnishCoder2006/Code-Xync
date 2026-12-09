@@ -5,6 +5,8 @@
 #
 #   bash scripts/deploy-smoke.sh            # exit 0 = all checks passed
 #   KEEP=1 bash scripts/deploy-smoke.sh     # leave the stack running afterwards
+#   CODESYNC_REGISTRY=ghcr.io/<owner>/ CODESYNC_TAG=sha-abc1234 PULL=1 bash scripts/deploy-smoke.sh
+#                                           # test released images (pull, no build): release.yml
 #
 # Uses its own throwaway settings (random internal secret, bundled Postgres, placeholder
 # Clerk keys, mock LLM); never the repo-root .env. Real sign-in is not covered: that
@@ -70,9 +72,16 @@ T0=$(date +%s)
 dc --profile sandbox-images build >> "$LOG" 2>&1
 check "sandbox-images-build" $? "$(( $(date +%s) - T0 ))s"
 
-log "--- build + up (wait for healthy)"
 T0=$(date +%s)
-dc up -d --build --wait --wait-timeout 420 >> "$LOG" 2>&1
+if [ "${PULL:-0}" = "1" ]; then
+  log "--- pull ${CODESYNC_REGISTRY:-}codesync-*:${CODESYNC_TAG:-latest} + up (no build; wait for healthy)"
+  dc pull --quiet web api worker sync1 ai >> "$LOG" 2>&1
+  check "images-pulled" $? "${CODESYNC_REGISTRY:-}*:${CODESYNC_TAG:-latest}"
+  dc up -d --no-build --wait --wait-timeout 420 >> "$LOG" 2>&1
+else
+  log "--- build + up (wait for healthy)"
+  dc up -d --build --wait --wait-timeout 420 >> "$LOG" 2>&1
+fi
 UP=$?
 check "compose-up-healthy" $UP "$(( $(date +%s) - T0 ))s"
 dc ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' | tee -a "$LOG"

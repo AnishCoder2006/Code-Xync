@@ -29,3 +29,5 @@ tests/playwright/.pw-ui-pids
 
 # Throwaway env written by scripts/deploy-smoke.sh
 infra/docker/.smoke.env
+# Throwaway env written by scripts/chaos.sh
+infra/docker/.chaos.env

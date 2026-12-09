@@ -6,6 +6,9 @@
 #   docker compose -f infra/docker/docker-compose.prod.yml --env-file .env --profile sandbox-images build
 #   docker compose -f infra/docker/docker-compose.prod.yml --env-file .env up -d --build
 #
+# Released images instead of a local build: CODESYNC_REGISTRY=ghcr.io/<owner>/ CODESYNC_TAG=sha-<7>
+# (or a version), then `pull` + `up --no-build` (.github/workflows/release.yml pushes them).
+#
 # Supabase instead of the bundled Postgres: set PROD_DATABASE_URL (pooled, :6543) and
 # PROD_DIRECT_URL (direct, :5432) in .env. The bundled postgres then just sits idle;
 # remove it from this file if you don't want it running.
@@ -58,7 +61,7 @@ services:
       dockerfile: apps/web/Dockerfile
       args:
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
-    image: codesync-web
+    image: ${CODESYNC_REGISTRY:-}codesync-web:${CODESYNC_TAG:-latest}
     restart: unless-stopped
     env_file:
       - path: ${APP_ENV_FILE:-../../.env}
@@ -71,7 +74,7 @@ services:
 
   migrate:
     # One-shot: applies prisma/migrations, then exits 0. api/sync/worker wait for it.
-    image: codesync-api
+    image: ${CODESYNC_REGISTRY:-}codesync-api:${CODESYNC_TAG:-latest}
     build:
       context: ../..
       dockerfile: services/api/Dockerfile
@@ -86,7 +89,7 @@ services:
     restart: "no"
 
   api:
-    image: codesync-api
+    image: ${CODESYNC_REGISTRY:-}codesync-api:${CODESYNC_TAG:-latest}
     build:
       context: ../..
       dockerfile: services/api/Dockerfile
@@ -106,7 +109,7 @@ services:
       <<: *node-health
 
   sync1: &sync
-    image: codesync-sync
+    image: ${CODESYNC_REGISTRY:-}codesync-sync:${CODESYNC_TAG:-latest}
     build:
       context: ../../services/sync
     restart: unless-stopped
@@ -136,7 +139,7 @@ services:
     # The project's own WebSocket-aware balancer (services/sync/src/lb-proxy.ts, Week 4
     # Task 6). Nginx and the internal services (api, ai) all reach sync through it, and
     # the API's /status lists both nodes via its /__lb/status endpoint.
-    image: codesync-sync
+    image: ${CODESYNC_REGISTRY:-}codesync-sync:${CODESYNC_TAG:-latest}
     restart: unless-stopped
     environment:
       LB_PORT: "4000"
@@ -148,7 +151,7 @@ services:
       sync2: { condition: service_healthy }
 
   worker:
-    image: codesync-worker
+    image: ${CODESYNC_REGISTRY:-}codesync-worker:${CODESYNC_TAG:-latest}
     build:
       context: ../..
       dockerfile: services/worker/Dockerfile
@@ -171,7 +174,7 @@ services:
       redis: { condition: service_healthy }
 
   ai:
-    image: codesync-ai
+    image: ${CODESYNC_REGISTRY:-}codesync-ai:${CODESYNC_TAG:-latest}
     build:
       context: ../../services/ai
     restart: unless-stopped

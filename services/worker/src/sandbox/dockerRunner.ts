@@ -50,10 +50,26 @@ export interface SnapshotOptions {
  *   pickedAt     BullMQ job.processedOn (a worker slot took the job)
  *   readyAt      interactive jobs: terminal "ready" signal received (or 5s wait expired)
  *   dockerSpawnAt  `docker run` spawned (container start begins)
+ *   programStartAt fresh containers: the start marker arrived, i.e. the program was exec'd
  *   firstOutputAt  first byte on the container's stdout/stderr
  *   exitAt       docker run process exited
  * Measurement only: no sandbox flag or limit depends on it.
  */
+/**
+ * The run limit (timeoutMs) is for the PROGRAM, so its clock must not include container
+ * start (measured 0.5-5 s under CPU contention, which used to turn 2 s programs into
+ * timeouts). Fresh containers therefore start through this wrapper: it writes START_MARKER
+ * to stderr and then exec's the real entrypoint (same PID, same stdin/limits). The worker
+ * strips the marker and starts the program clock when it arrives; until then only the
+ * separate SANDBOX_START_TIMEOUT_MS budget applies. Warm containers are already running,
+ * so their clock starts when the job claims one.
+ */
+export const START_MARKER = "\u001eCODESYNC-START\u001e";
+const START_WRAPPER = `printf '\\036CODESYNC-START\\036' >&2; exec "$0" "$@"`;
+const START_TIMEOUT_MS = () => Number(process.env.SANDBOX_START_TIMEOUT_MS || 20000);
+const wrapEntry = (entry: string, image: string, args: string[]) =>
+  ["--entrypoint", "/bin/sh", image, "-c", START_WRAPPER, entry, ...args];
+
 const writeTiming = async (redis: Redis, jobId: string, t: Record<string, number | string | undefined>) => {
   try {
     const flat: string[] = [];
@@ -194,12 +210,12 @@ export const runInDocker = async (
       // A command that starts with this language's interpreter runs as given; anything
       // else (e.g. ["script.sh"]) is passed to the default interpreter as arguments.
       const [entry, ...args] = spec.runners.includes(cmd[0]) ? cmd : [...spec.argv, ...cmd];
-      dockerArgs.push("--entrypoint", entry, image, ...args);
+      dockerArgs.push(...wrapEntry(entry, image, args));
     } else {
       const filePath = path.join(tmpDir, spec.file);
       dockerArgs.push("-v", `${filePath}:/app/${spec.file}:ro`);
       const [entry, ...args] = spec.argv;
-      dockerArgs.push("--entrypoint", entry, image, ...args, `/app/${spec.file}`);
+      dockerArgs.push(...wrapEntry(entry, image, [...args, `/app/${spec.file}`]));
     }
 
     return await new Promise<ExecutionResult>((resolve, reject) => {
@@ -242,8 +258,9 @@ export const runInDocker = async (
         reject(err);
       });
 
-      // ── Hard timeout from limits.ts ──
-      timeoutTimer = setTimeout(async () => {
+      // ── Hard timeouts: container start (START_TIMEOUT_MS), then the program (timeoutMs) ──
+      let programStarted = !!warm;
+      const onTimeout = async () => {
         if (isDone) return;
         isTimedOut = true;
         isDone = true;
@@ -256,7 +273,9 @@ export const runInDocker = async (
         execFile("docker", ["rm", "-f", containerName], () => {});
         child.kill("SIGKILL");
 
-        const timeoutMsg = `\nExecution timed out after ${timeoutMs / 1000}s.\n`;
+        const timeoutMsg = programStarted
+          ? `\nExecution timed out after ${timeoutMs / 1000}s.\n`
+          : `\nSandbox did not start within ${START_TIMEOUT_MS() / 1000}s (server busy); try again.\n`;
         if (stderrAccum.length < maxDbChars) {
           stderrAccum += timeoutMsg.slice(0, maxDbChars - stderrAccum.length);
         }
@@ -290,7 +309,16 @@ export const runInDocker = async (
         };
         await redis.set(`execution:result:${jobId}`, JSON.stringify(timeoutResult), "EX", 300);
         resolve(timeoutResult);
-      }, timeoutMs);
+      };
+      timeoutTimer = setTimeout(onTimeout, warm ? timeoutMs : START_TIMEOUT_MS());
+      const markProgramStart = () => {
+        programStarted = true;
+        timing.programStartAt = Date.now();
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (!isDone) timeoutTimer = setTimeout(onTimeout, timeoutMs);
+      };
+      // The marker is the wrapper's first write; buffer stderr until it is complete.
+      let preStart: string | null = warm ? null : "";
 
       child.stdout.on("data", async (chunk: Buffer) => {
         if (isDone || isTruncated) return;
@@ -316,8 +344,22 @@ export const runInDocker = async (
         await redis.publish(channel, JSON.stringify({ type: "stdout", data: text }));
       });
 
-      child.stderr.on("data", async (chunk: Buffer) => {
+      child.stderr.on("data", async (raw: Buffer) => {
         if (isDone || isTruncated) return;
+        let chunk = raw;
+        if (preStart !== null) {
+          preStart += raw.toString("latin1");
+          const at = preStart.indexOf(START_MARKER);
+          if (at === -1) {
+            if (preStart.length < START_MARKER.length) return; // marker still arriving
+            chunk = Buffer.from(preStart, "latin1"); // no marker (e.g. docker error): pass through
+          } else {
+            markProgramStart();
+            chunk = Buffer.from(preStart.slice(0, at) + preStart.slice(at + START_MARKER.length), "latin1");
+          }
+          preStart = null;
+          if (!chunk.length) return;
+        }
         totalBytesStreamed += chunk.length;
 
         if (totalBytesStreamed >= SANDBOX_LIMITS.maxOutputBytes) {

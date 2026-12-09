@@ -14,6 +14,7 @@ services:
     volumes:
       - ../observability/dashboards:/otel-lgtm/codesync-dashboards:ro
       - ../observability/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/codesync.yaml:ro
+      - ../observability/provisioning/alerts.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/codesync-slo.yaml:ro
       - lgtmdata:/data
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health >/dev/null"]

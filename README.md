@@ -40,6 +40,84 @@ See `docs/codesync-implementation-plan-v4.pdf` for the full design and 12-week r
 ## Status
 Weeks 1–5 and Week 4 multi-node sync are implemented; Phase 6 is measurement. Progress log: `docs/PROGRESS.md`.
 
+## Engineering highlights
+
+Each item follows the same pattern: what was measured, why it happened, what was built, and the number before and
+after. Every number links to the file it comes from.
+
+```
+ browser ──► nginx ──► web (Next.js)
+               ├─────► api ──(W3C trace ctx in job.data)──► BullMQ/Redis ──► worker ──► docker sandbox
+               │        └──► Lua admission script (rate + capacity leases, one atomic step)
+               └─────► sync-lb ──► sync1 ◄──Redis pub/sub + anti-entropy──► sync2 ──► Postgres snapshots
+ api, sync, worker, ai ──OTLP──► OpenTelemetry collector ──► Tempo (traces) · Prometheus (metrics) · Loki (logs)
+                                                                └─► Grafana: dashboard + SLO burn-rate alerts (as code)
+```
+
+**1. Admission control that cannot be raced.**
+- **Measured:** the queue cap of 50 let **192–194 of 200** concurrent submissions through, and the 10-per-minute
+  rate limit let 11 of 50 through.
+- **Cause:** both were check-then-act, with separate Redis round trips.
+- **Built:** a single Redis Lua script (`services/api/src/lib/admission.ts`) checks and reserves both limits in one
+  atomic step, using Redis's own clock. Capacity is a **lease** (a ZSET of jobId → expiry) rather than a
+  counter. The worker releases the lease when the job reaches its final state. If a worker crashes, the lease
+  expires, so capacity can never leak permanently.
+- **After:** exactly **50/50/50** and **10/10/10** across three runs, and the leases are fully released
+  (`benchmarks/results/admission-before.json`, `admission-after.json`, `tests/test-admission-atomic.ts`).
+
+**2. End-to-end observability with OpenTelemetry.**
+- **Built:** one trace follows a Run click through api → queue → worker → container: `queue.wait` → `container.start`
+  → `program.run`. The trace context is carried *through BullMQ* in `job.data._otel`.
+  - RED metrics, queue depth, job-stage histograms, sync fan-out and event-loop delay, and LLM latency and cost.
+  - Logs carry the trace id.
+  - The dashboard is generated as code (`infra/observability/build-dashboard.js`), on Grafana LGTM.
+- **First finding:** queueing is not the problem (11 ms). **Container start is** (2–5 s under CPU contention), so
+  that is what the run-latency SLO targets.
+
+**3. Measure before optimising: the "100-client sync latency" was mostly the load generator.**
+- **Measured earlier:** p95 3.9 s at 100 clients in one room.
+- **Profiled before rewriting the fan-out:** added CPU and event-loop delay to sync `/health` and per-process CPU to
+  the benchmark.
+- **Result:** the sync nodes used **~25% of one core**, while the 4 load-generator processes used up to 82%.
+  Spreading the same clients over 12 loaders brought p95 to **0.3–1.4 s** (p50 26–42 ms) with zero lost deliveries.
+- **Decision:** the planned coalescing rewrite was dropped. The remaining tail tracks event-loop p99 spikes
+  (`benchmarks/results/b1-sync-latency-1room-100clients-profile-*.json`).
+
+**4. SLOs, burn-rate alerts and a chaos drill.**
+- **SLOs:** four, in `docs/SLO.md` (API availability, run success, run start latency, edit propagation), with
+  multi-window, multi-burn-rate alerts provisioned as code (`infra/observability/build-alerts.js`).
+- **Alert check:** the run-start-latency rule showed a **7.2× burn** over 6 h during the CPU-contention episode,
+  which would have opened a ticket.
+- **Chaos drill:** `bash scripts/chaos.sh` kills a sync node, restarts Redis and kills the worker mid-job, all under
+  live editing (an editor every 100 ms on each node, plus an API prober).
+  - **Across every run:** 0 edits lost or duplicated (2,044 / 3,570 / 3,830 edits), all four replicas identical
+    afterwards, 0 API 5xx, and 0 leaked admission leases.
+  - **Sync node killed:** the client reconnects through the LB to the surviving node in 0.5–1 s.
+  - **Redis restarted:** pub/sub-relay recovery is complete because anti-entropy runs on resubscribe.
+  - **Worker killed with 3 programs running:** BullMQ stalled-job detection re-runs them after restart, and all 3
+    passed when Docker was healthy.
+- **What the drill found:** the run limit counted *container start*, so programs well inside the limit were
+  reported as `timeout` whenever the host was busy, and always during recovery.
+- **Fix:** a 1-line `/bin/sh` wrapper writes a start marker and then `exec`s the program. The program clock starts
+  at the marker; container start gets its own budget (`SANDBOX_START_TIMEOUT_MS`). The marker also makes the
+  `container.start` metric exact.
+- **After the fix:** the smoke test's JavaScript run took 7.7 s end to end and passed its 5 s limit.
+
+**5. Supply-chain-secured release.**
+- `.github/workflows/release.yml` builds the five images with buildx and the GHA cache, pushes them to GHCR,
+  attaches an **SBOM and SLSA provenance**, and fails on CRITICAL CVEs (Trivy).
+- It then runs the same deploy smoke test (24 checks) against the **pulled** images, so what ships is what was
+  tested.
+- The compose files take `CODESYNC_REGISTRY` and `CODESYNC_TAG`, so one file serves both local builds and released
+  images.
+
+**6. Sandboxed C/C++ in a hardened container.**
+- **Constraint:** the sandbox's `/tmp` is `noexec`, so a compiled binary cannot run there.
+- **Built:** compiles go into a per-job 64 MB `exec,nosuid` tmpfs, the only exception to the hardening.
+- **Faster compiles:** a precompiled `<bits/stdc++.h>` cuts compile time from 2.6–8.8 s to **0.5–1.1 s**.
+- **Race-free starter templates:** a template is written in the room's first file INSERT, and the
+  `(roomId, path)` unique key picks one writer when both sync nodes open a new room at the same moment.
+
 <!-- RESULTS:BEGIN (generated by benchmarks/report.py; do not edit by hand) -->
 ## Results
 

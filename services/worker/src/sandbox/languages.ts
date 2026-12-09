@@ -15,7 +15,7 @@ export type RunSpec = {
   argv: string[];
   /** Executables a snapshot (AI test) command may start with for this language. */
   runners: string[];
-  /** Override of SANDBOX_LIMITS.timeoutMs (container start included). */
+  /** Override of SANDBOX_LIMITS.timeoutMs (program time; container start has its own budget). */
   timeoutMs?: number;
   /** Override of SANDBOX_LIMITS.memoryMb. */
   memoryMb?: number;
