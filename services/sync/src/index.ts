@@ -35,6 +35,7 @@ import { authenticateSocket } from "./socketAuth";
 import { wholeLineOccurrences } from "./rangeMatch";
 import { NODE_ID, PORT, log, logErr } from "./node";
 import { fanoutMessages, inboundChanges, registerSyncGauges } from "./lib/metrics";
+import { monitorEventLoopDelay } from "perf_hooks";
 import {
   initRelay,
   subscribeRoom,
@@ -231,6 +232,22 @@ const totalClients = () => {
 
 registerSyncGauges({ rooms: () => rooms.size, clients: totalClients, relay: relayStats, persist: persistStats });
 
+/**
+ * Process load for /health: total CPU time since start (callers diff two readings) and
+ * event-loop delay over the last completed 5 s window (a saturated node shows a high p99).
+ */
+const eld = monitorEventLoopDelay({ resolution: 10 });
+eld.enable();
+let eldWindow = { p50Ms: 0, p99Ms: 0, maxMs: 0 };
+setInterval(() => {
+  eldWindow = { p50Ms: eld.percentile(50) / 1e6, p99Ms: eld.percentile(99) / 1e6, maxMs: eld.max / 1e6 };
+  eld.reset();
+}, 5000).unref();
+const processLoad = () => {
+  const cpu = process.cpuUsage();
+  return { cpuMs: (cpu.user + cpu.system) / 1000, eventLoopDelay5s: eldWindow, rssMb: Math.round(process.memoryUsage().rss / 1048576) };
+};
+
 const readBody = (req: http.IncomingMessage) =>
   new Promise<string>((resolve, reject) => {
     let s = "";
@@ -265,6 +282,7 @@ const server = http.createServer(async (req, res) => {
       persistence: persistStats,
       viewer: viewerStats,
       control: controlStats,
+      process: processLoad(),
     };
     if (authed) {
       const roomDetails: Record<string, { clients: number }> = {};
