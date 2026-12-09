@@ -92,6 +92,17 @@ async function main() {
     record(!!res && res.status === "passed" && res.stdout.trim() === "42", "c-run-job", show(res));
   } catch (e) { record(false, "c-run-job", e.message); }
   await queue.close();
+
+  // Admission leases (api lib/admission.ts) are released by the worker when jobs finish:
+  // every job above is done, so no lease may remain.
+  try {
+    let n = -1;
+    for (let i = 0; i < 20 && n !== 0; i++) {
+      n = await connection.zcard("admission:inflight");
+      if (n !== 0) await new Promise((r) => setTimeout(r, 250));
+    }
+    record(n === 0, "admission-leases-released", `inflight=${n}`);
+  } catch (e) { record(false, "admission-leases-released", e.message); }
   connection.disconnect();
 
   // Starter template, race-free: a brand-new C++ room is loaded by BOTH sync nodes at the

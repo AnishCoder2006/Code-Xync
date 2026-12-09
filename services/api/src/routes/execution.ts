@@ -5,7 +5,7 @@ import { v4 as uuidv4 } from "uuid";
 import { authenticate } from "../middleware/auth";
 import { logger } from "../middleware/logger";
 import { prisma } from "../lib/prisma";
-import { executionRateLimiter, sandboxRateLimiter } from "../middleware/rateLimit";
+import { admit, releaseAdmission, userRateKey, sandboxRateKey, type Admission } from "../lib/admission";
 import { isRunnable } from "../lib/languages";
 import { context, propagation } from "@opentelemetry/api";
 import { admissionRejected, jobsEnqueued, observeQueue } from "../lib/metrics";
@@ -45,8 +45,28 @@ function traceCarrier(): Record<string, string> {
   return carrier;
 }
 
+const EXECUTION_RATE_PER_MIN = () => parseInt(process.env.EXECUTION_RATE_PER_MIN || "10", 10);
+const SANDBOX_RATE_PER_MIN = () => parseInt(process.env.SANDBOX_RATE_PER_MIN || "30", 10);
+
+/**
+ * Sends the 429 / 503 for a refused admission (same bodies and Retry-After header as the
+ * old middleware) and counts it. Returns true when the request may proceed.
+ */
+function admitted(res: Response, a: Admission, route: "run" | "sandbox", rateMessage: string): boolean {
+  if (a.ok) return true;
+  admissionRejected.add(1, { reason: a.reason, route });
+  if (a.reason === "rate_limited") {
+    const retryAfter = Math.max(1, Math.ceil(a.retryAfterMs / 1000));
+    res.setHeader("Retry-After", String(retryAfter));
+    res.status(429).json({ error: rateMessage, retryAfter });
+  } else {
+    logger.warn({ inFlight: a.inFlight, route }, "Execution capacity full");
+    res.status(503).json({ error: "busy, retry shortly" });
+  }
+  return false;
+}
+
 const MAX_CODE_SIZE_BYTES = 100 * 1024; // 100 KB max code size
-const MAX_QUEUE_LENGTH = parseInt(process.env.MAX_QUEUE_LENGTH || "50", 10);
 const INTERNAL_SECRET = process.env.INTERNAL_API_SECRET || "codesync-internal-ai-secret";
 
 const verifyInternalAuth = (req: Request, res: Response, next: import("express").NextFunction) => {
@@ -62,10 +82,10 @@ const verifyInternalAuth = (req: Request, res: Response, next: import("express")
  * POST /execution/sandbox
  * Internal/AI sandbox endpoint to run a project snapshot with a command.
  * Authenticated via internal shared secret header (X-Internal-Secret).
- * Rate-limited via sandboxRateLimiter.
+ * Rate-limited and capacity-checked atomically by admit() (lib/admission.ts).
  * Worker executes in hardened container with ALL limits preserved.
  */
-router.post("/sandbox", verifyInternalAuth, sandboxRateLimiter, async (req: Request, res: Response) => {
+router.post("/sandbox", verifyInternalAuth, async (req: Request, res: Response) => {
   try {
     const { roomId, files, command, language } = req.body;
     if (!files || !command || !language) {
@@ -80,33 +100,34 @@ router.post("/sandbox", verifyInternalAuth, sandboxRateLimiter, async (req: Requ
       return res.status(413).json({ error: "Snapshot payload exceeds 1MB limit" });
     }
 
-    const jobCounts = await executionQueue.getJobCounts("waiting", "active", "delayed");
-    const totalInFlight = jobCounts.waiting + jobCounts.active + jobCounts.delayed;
-    if (totalInFlight >= MAX_QUEUE_LENGTH) {
-      admissionRejected.add(1, { reason: "busy", route: "sandbox" });
-      return res.status(503).json({ error: "busy, retry shortly" });
-    }
-
     const jobId = uuidv4();
+    const caller = req.get("x-internal-secret") || req.get("authorization") || req.ip || "internal";
+    const admission = await admit(redisConnection, { rateKey: sandboxRateKey(caller), limit: SANDBOX_RATE_PER_MIN(), jobIds: [jobId] });
+    if (!admitted(res, admission, "sandbox", "Sandbox rate limit exceeded.")) return;
     const effectiveRoomId = roomId || "ai-sandbox";
 
-    await executionQueue.add(
-      "run",
-      {
-        roomId: effectiveRoomId,
-        files,
-        command,
-        language,
-        isSnapshot: true,
-        _otel: traceCarrier(),
-      },
-      {
-        jobId,
-        attempts: 1,
-        removeOnComplete: { age: 3600, count: 1000 },
-        removeOnFail: { age: 86400, count: 5000 },
-      }
-    );
+    try {
+      await executionQueue.add(
+        "run",
+        {
+          roomId: effectiveRoomId,
+          files,
+          command,
+          language,
+          isSnapshot: true,
+          _otel: traceCarrier(),
+        },
+        {
+          jobId,
+          attempts: 1,
+          removeOnComplete: { age: 3600, count: 1000 },
+          removeOnFail: { age: 86400, count: 5000 },
+        }
+      );
+    } catch (enqueueErr) {
+      await releaseAdmission(redisConnection, [jobId]).catch(() => {});
+      throw enqueueErr;
+    }
 
     jobsEnqueued.add(1, { kind: "sandbox" });
     const resultKey = `execution:result:${jobId}`;
@@ -145,9 +166,10 @@ type Rejection = { status: number; error: string };
 
 /**
  * Checks shared by single runs and test-case batches: fields, language, code size,
- * OWNER/EDITOR membership (viewers get 403) and room in the queue for `jobs` more jobs.
+ * OWNER/EDITOR membership (viewers get 403). Rate limit and capacity are decided
+ * afterwards, atomically, by admit() (lib/admission.ts).
  */
-async function checkRun(req: Request, jobs: number): Promise<Rejection | RunRequest> {
+async function checkRun(req: Request): Promise<Rejection | RunRequest> {
   const { roomId, code, language } = req.body ?? {};
   if (!roomId || !code || !language) return { status: 400, error: "Missing required fields: roomId, code, language" };
   if (!isRunnable(language) && language !== "sh") return { status: 400, error: `Running ${language} code is not supported yet.` };
@@ -164,13 +186,6 @@ async function checkRun(req: Request, jobs: number): Promise<Rejection | RunRequ
     return { status: 403, error: "Forbidden: Viewer cannot execute code" };
   }
 
-  const jobCounts = await executionQueue.getJobCounts("waiting", "active", "delayed");
-  const totalInFlight = jobCounts.waiting + jobCounts.active + jobCounts.delayed;
-  if (totalInFlight + jobs > MAX_QUEUE_LENGTH) {
-    logger.warn({ totalInFlight, jobs, max: MAX_QUEUE_LENGTH }, "Execution queue saturated");
-    admissionRejected.add(1, { reason: "busy", route: "run" });
-    return { status: 503, error: "busy, retry shortly" };
-  }
   return { roomId, code, language };
 }
 
@@ -185,8 +200,7 @@ const stdinError = (stdin: unknown): string | null => {
  * Audit log row ('queued') first, then the job. `stdin` is piped to the program;
  * `batch` jobs have no live terminal, so the worker doesn't wait for a ready signal.
  */
-async function enqueueRun(run: RunRequest, userId: string, opts: { stdin?: string; batch?: boolean } = {}): Promise<string> {
-  const jobId = uuidv4();
+async function enqueueRun(run: RunRequest, userId: string, jobId: string, opts: { stdin?: string; batch?: boolean } = {}): Promise<string> {
   await prisma.executionLog.create({ data: { roomId: run.roomId, userId, jobId, status: "queued" } });
   try {
     await executionQueue.add(
@@ -212,16 +226,20 @@ async function enqueueRun(run: RunRequest, userId: string, opts: { stdin?: strin
 }
 
 /** POST /execution  { roomId, code, language, stdin? }  -> { jobId }; output streams to the terminal. */
-router.post("/", executionRateLimiter, async (req: Request, res: Response) => {
+router.post("/", async (req: Request, res: Response) => {
   try {
     const badStdin = stdinError(req.body?.stdin);
     if (badStdin) return res.status(badStdin.includes("too large") ? 413 : 400).json({ error: badStdin });
-    const run = await checkRun(req, 1);
+    const run = await checkRun(req);
     if ("error" in run) return res.status(run.status).json({ error: run.error });
+    const jobId = uuidv4();
+    const admission = await admit(redisConnection, { rateKey: userRateKey(req.user!.id), limit: EXECUTION_RATE_PER_MIN(), jobIds: [jobId] });
+    if (!admitted(res, admission, "run", `Rate limit exceeded. Maximum ${EXECUTION_RATE_PER_MIN()} requests per minute allowed.`)) return;
     try {
-      const jobId = await enqueueRun(run, req.user!.id, { stdin: req.body.stdin || undefined });
+      await enqueueRun(run, req.user!.id, jobId, { stdin: req.body.stdin || undefined });
       res.json({ jobId });
     } catch {
+      await releaseAdmission(redisConnection, [jobId]).catch(() => {});
       res.status(500).json({ error: "Failed to enqueue execution job" });
     }
   } catch (err) {
@@ -235,7 +253,7 @@ router.post("/", executionRateLimiter, async (req: Request, res: Response) => {
  * Runs the same program once per test case (up to 10). Counts as ONE run for the rate
  * limit. Poll GET /execution/:jobId/result for each case's output.
  */
-router.post("/batch", executionRateLimiter, async (req: Request, res: Response) => {
+router.post("/batch", async (req: Request, res: Response) => {
   try {
     const cases = req.body?.cases;
     if (!Array.isArray(cases) || cases.length === 0) return res.status(400).json({ error: "cases must be a non-empty array" });
@@ -244,13 +262,21 @@ router.post("/batch", executionRateLimiter, async (req: Request, res: Response) 
       const bad = stdinError(c?.stdin);
       if (bad) return res.status(bad.includes("too large") ? 413 : 400).json({ error: bad });
     }
-    const run = await checkRun(req, cases.length);
+    const run = await checkRun(req);
     if ("error" in run) return res.status(run.status).json({ error: run.error });
+    // All cases are admitted together or not at all; the batch counts as ONE request.
+    const jobIds = cases.map(() => uuidv4());
+    const admission = await admit(redisConnection, { rateKey: userRateKey(req.user!.id), limit: EXECUTION_RATE_PER_MIN(), jobIds });
+    if (!admitted(res, admission, "run", `Rate limit exceeded. Maximum ${EXECUTION_RATE_PER_MIN()} requests per minute allowed.`)) return;
+    const queued: string[] = [];
     try {
-      const jobIds: string[] = [];
-      for (const c of cases) jobIds.push(await enqueueRun(run, req.user!.id, { stdin: c?.stdin || undefined, batch: true }));
+      for (let i = 0; i < cases.length; i++) {
+        queued.push(await enqueueRun(run, req.user!.id, jobIds[i], { stdin: cases[i]?.stdin || undefined, batch: true }));
+      }
       res.json({ jobIds });
     } catch {
+      // Cases already queued keep their lease (the worker releases it); free the rest.
+      await releaseAdmission(redisConnection, jobIds.filter((id) => !queued.includes(id))).catch(() => {});
       res.status(500).json({ error: "Failed to enqueue execution job" });
     }
   } catch (err) {

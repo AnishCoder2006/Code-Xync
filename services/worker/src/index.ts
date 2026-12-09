@@ -60,8 +60,18 @@ const worker = new Worker(
   }
 );
 
+/**
+ * Admission lease (services/api/src/lib/admission.ts): the API reserved one slot of
+ * execution capacity per job in ZSET admission:inflight. Give it back once the job is in a
+ * FINAL state. If this process dies first, the lease expires on its own (ADMISSION_LEASE_MS).
+ */
+const INFLIGHT_KEY = "admission:inflight";
+const releaseLease = (jobId: string) =>
+  redisConnection.zrem(INFLIGHT_KEY, jobId).catch((e) => console.warn(`[worker] lease release failed for ${jobId}:`, e.message));
+
 worker.on("completed", (job) => {
   console.log(`[worker] Job ${job.id} completed!`);
+  void releaseLease(job.id as string);
 });
 
 worker.on("failed", async (job, err) => {
@@ -74,6 +84,7 @@ worker.on("failed", async (job, err) => {
 
   // Only update DB and notify terminal when all retries are exhausted
   if (job.attemptsMade >= maxAttempts) {
+    void releaseLease(jobId);
     const { roomId } = job.data;
     const channel = `room:${roomId}:execution:${jobId}`;
 

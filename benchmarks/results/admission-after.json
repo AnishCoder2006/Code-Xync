@@ -1,0 +1,81 @@
+{
+  "when": "2026-12-09T16:49:56.366Z",
+  "cap": 50,
+  "rateLimitPerMin": 10,
+  "results": [
+    {
+      "name": "queue cap exact under 200 concurrent (round 1)",
+      "ok": true,
+      "detail": {
+        "accepted": 50,
+        "http503": 150,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "queue cap exact under 200 concurrent (round 2)",
+      "ok": true,
+      "detail": {
+        "accepted": 50,
+        "http503": 150,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "queue cap exact under 200 concurrent (round 3)",
+      "ok": true,
+      "detail": {
+        "accepted": 50,
+        "http503": 150,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 1)",
+      "ok": true,
+      "detail": {
+        "accepted": 10,
+        "http429": 40,
+        "limit": 10
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 2)",
+      "ok": true,
+      "detail": {
+        "accepted": 10,
+        "http429": 40,
+        "limit": 10
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 3)",
+      "ok": true,
+      "detail": {
+        "accepted": 10,
+        "http429": 40,
+        "limit": 10
+      }
+    },
+    {
+      "name": "released leases free exactly that capacity",
+      "ok": true,
+      "detail": {
+        "inflightBefore": 50,
+        "released": 10,
+        "acceptedAfter": 10
+      }
+    },
+    {
+      "name": "expired leases return capacity (crashed worker)",
+      "ok": true,
+      "detail": {
+        "acceptedAfterExpiry": 50,
+        "cap": 50
+      }
+    }
+  ]
+}
