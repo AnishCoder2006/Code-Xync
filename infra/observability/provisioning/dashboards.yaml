@@ -1,0 +1,10 @@
+# Grafana dashboard provider: loads infra/observability/dashboards/*.json (mounted at
+# /otel-lgtm/codesync-dashboards by docker-compose.observability.yml).
+apiVersion: 1
+providers:
+  - name: codesync
+    folder: CodeSync
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/codesync-dashboards

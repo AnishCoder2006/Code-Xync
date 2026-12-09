@@ -9,14 +9,22 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.84.1",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "bullmq": "^5.12.0",
     "dockerode": "^4.0.2",
     "ioredis": "^5.4.1"
   },
   "devDependencies": {
+    "@types/node": "^20.14.15",
     "tsx": "^4.16.2",
     "typescript": "^5.5.4",
-    "vitest": "^2.0.5",
-    "@types/node": "^20.14.15"
+    "vitest": "^2.0.5"
   }
 }

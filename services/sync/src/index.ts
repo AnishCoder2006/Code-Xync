@@ -34,6 +34,7 @@ import * as urlModule from "url";
 import { authenticateSocket } from "./socketAuth";
 import { wholeLineOccurrences } from "./rangeMatch";
 import { NODE_ID, PORT, log, logErr } from "./node";
+import { fanoutMessages, inboundChanges, registerSyncGauges } from "./lib/metrics";
 import {
   initRelay,
   subscribeRoom,
@@ -118,10 +119,16 @@ function createRoomState(roomId: string): RoomState {
   doc.on("update", (update: Uint8Array, origin: unknown) => {
     const isLocal = origin instanceof WebSocket || (typeof origin === "string" && LOCAL_STRING_ORIGINS.has(origin));
     const msg = encodeUpdateMsg(update);
+    let sent = 0;
     state.clients.forEach((c) => {
-      if (c !== origin) send(c, msg);
+      if (c !== origin) {
+        send(c, msg);
+        sent++;
+      }
     });
+    fanoutMessages.add(sent, { kind: "update" });
     if (isLocal) {
+      inboundChanges.add(1, { kind: "update" });
       void publishUpdate(roomId, update);
       markRoomDirty(roomId, doc);
     }
@@ -142,6 +149,8 @@ function createRoomState(roomId: string): RoomState {
     // y-websocket server, this keeps a lone client's connection from idling out.
     const msg = encodeAwarenessMsg(buf);
     state.clients.forEach((c) => send(c, msg));
+    fanoutMessages.add(state.clients.size, { kind: "awareness" });
+    if (origin instanceof WebSocket) inboundChanges.add(1, { kind: "awareness" });
     if (origin instanceof WebSocket || origin === ORIGIN_CLIENT_CLOSE) void publishAwareness(roomId, buf);
     // origin "redis" (peer) and "timeout" (outdated state expiry) are not re-published.
   });
@@ -219,6 +228,8 @@ const totalClients = () => {
   rooms.forEach((r) => (n += r.clients.size));
   return n;
 };
+
+registerSyncGauges({ rooms: () => rooms.size, clients: totalClients, relay: relayStats, persist: persistStats });
 
 const readBody = (req: http.IncomingMessage) =>
   new Promise<string>((resolve, reject) => {

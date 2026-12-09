@@ -5,6 +5,7 @@ import { promisify } from "util";
 import { runInDocker, runningContainers } from "./sandbox/dockerRunner";
 import { warmPool } from "./sandbox/warmPool";
 import { prisma } from "./lib/prisma";
+import { withJobSpan } from "./lib/tracing";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +18,7 @@ const activeContainers = new Set<string>();
 const worker = new Worker(
   "code_execution",
   async (job: Job) => {
-    const { code, language, roomId, files, command, isSnapshot, stdin, batch } = job.data;
+    const { code, language, roomId, files, command, isSnapshot, stdin, batch, _otel } = job.data;
     const jobId = job.id as string;
     const containerName = `codesync-job-${jobId}`;
     activeContainers.add(containerName);
@@ -25,7 +26,10 @@ const worker = new Worker(
     console.log(`[worker] Executing job ${jobId} (attempt ${job.attemptsMade + 1}) for room ${roomId}`);
 
     try {
-      const result = await runInDocker(
+      const result = await withJobSpan(
+        _otel,
+        { "job.id": jobId, "job.language": language, "job.attempt": job.attemptsMade + 1, "job.kind": files ? "sandbox" : batch ? "batch" : "run" },
+        () => runInDocker(
         jobId,
         roomId,
         code || "",
@@ -41,7 +45,7 @@ const worker = new Worker(
           // Test-case batches have no terminal listening, so don't wait for its ready signal.
           skipReady: !!batch,
         }
-      );
+      ));
       return result;
     } finally {
       activeContainers.delete(containerName);

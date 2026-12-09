@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import Redis from "ioredis";
+import { admissionRejected } from "../lib/metrics";
 
 const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6380");
 
@@ -51,6 +52,7 @@ export const createRateLimiter = (options?: RateLimitOptions) => {
           retryAfterSec = Math.max(1, Math.ceil(timeToWaitMs / 1000));
         }
 
+        admissionRejected.add(1, { reason: "rate_limited", route: options?.keyGenerator ? "sandbox" : "run" });
         res.setHeader("Retry-After", retryAfterSec.toString());
         return res.status(429).json({
           error: options?.message || `Rate limit exceeded. Maximum ${limit} requests per minute allowed.`,

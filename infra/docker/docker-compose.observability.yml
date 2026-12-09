@@ -1,0 +1,57 @@
+# Observability overlay: Grafana LGTM (Grafana + Prometheus + Tempo + Loki + OTel Collector)
+# and OTLP export from every service. Use together with the production file:
+#
+#   docker compose -f infra/docker/docker-compose.prod.yml -f infra/docker/docker-compose.observability.yml \
+#     --env-file .env up -d --build
+#
+# Grafana: http://localhost:3001 (anonymous admin, local use only). Dashboard: "CodeSync".
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - ../observability/dashboards:/otel-lgtm/codesync-dashboards:ro
+      - ../observability/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/codesync.yaml:ro
+      - lgtmdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  api:
+    environment: &otel
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      OTEL_SERVICE_NAME: codesync-api
+    depends_on:
+      lgtm: { condition: service_healthy }
+  worker:
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: codesync-worker
+    depends_on:
+      lgtm: { condition: service_healthy }
+  sync1:
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: codesync-sync
+    depends_on:
+      lgtm: { condition: service_healthy }
+  sync2:
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: codesync-sync
+    depends_on:
+      lgtm: { condition: service_healthy }
+  ai:
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: codesync-ai
+    depends_on:
+      lgtm: { condition: service_healthy }
+
+volumes:
+  lgtmdata:

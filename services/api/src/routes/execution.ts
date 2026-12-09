@@ -7,6 +7,8 @@ import { logger } from "../middleware/logger";
 import { prisma } from "../lib/prisma";
 import { executionRateLimiter, sandboxRateLimiter } from "../middleware/rateLimit";
 import { isRunnable } from "../lib/languages";
+import { context, propagation } from "@opentelemetry/api";
+import { admissionRejected, jobsEnqueued, observeQueue } from "../lib/metrics";
 
 const router = Router();
 const redisUrl = process.env.REDIS_URL || "redis://localhost:6380";
@@ -30,6 +32,18 @@ export const executionQueue = new Queue("code_execution", {
     },
   },
 });
+
+observeQueue(() => executionQueue.getJobCounts("waiting", "active", "delayed", "completed", "failed"));
+
+/**
+ * W3C trace context of the current request, carried inside the job so the worker's spans
+ * join the same trace (BullMQ has no OpenTelemetry instrumentation of its own).
+ */
+function traceCarrier(): Record<string, string> {
+  const carrier: Record<string, string> = {};
+  propagation.inject(context.active(), carrier);
+  return carrier;
+}
 
 const MAX_CODE_SIZE_BYTES = 100 * 1024; // 100 KB max code size
 const MAX_QUEUE_LENGTH = parseInt(process.env.MAX_QUEUE_LENGTH || "50", 10);
@@ -69,6 +83,7 @@ router.post("/sandbox", verifyInternalAuth, sandboxRateLimiter, async (req: Requ
     const jobCounts = await executionQueue.getJobCounts("waiting", "active", "delayed");
     const totalInFlight = jobCounts.waiting + jobCounts.active + jobCounts.delayed;
     if (totalInFlight >= MAX_QUEUE_LENGTH) {
+      admissionRejected.add(1, { reason: "busy", route: "sandbox" });
       return res.status(503).json({ error: "busy, retry shortly" });
     }
 
@@ -83,6 +98,7 @@ router.post("/sandbox", verifyInternalAuth, sandboxRateLimiter, async (req: Requ
         command,
         language,
         isSnapshot: true,
+        _otel: traceCarrier(),
       },
       {
         jobId,
@@ -92,6 +108,7 @@ router.post("/sandbox", verifyInternalAuth, sandboxRateLimiter, async (req: Requ
       }
     );
 
+    jobsEnqueued.add(1, { kind: "sandbox" });
     const resultKey = `execution:result:${jobId}`;
     const startTime = Date.now();
     const maxWaitMs = 25000;
@@ -151,6 +168,7 @@ async function checkRun(req: Request, jobs: number): Promise<Rejection | RunRequ
   const totalInFlight = jobCounts.waiting + jobCounts.active + jobCounts.delayed;
   if (totalInFlight + jobs > MAX_QUEUE_LENGTH) {
     logger.warn({ totalInFlight, jobs, max: MAX_QUEUE_LENGTH }, "Execution queue saturated");
+    admissionRejected.add(1, { reason: "busy", route: "run" });
     return { status: 503, error: "busy, retry shortly" };
   }
   return { roomId, code, language };
@@ -173,7 +191,7 @@ async function enqueueRun(run: RunRequest, userId: string, opts: { stdin?: strin
   try {
     await executionQueue.add(
       "run",
-      { ...run, userId, ...(opts.stdin ? { stdin: opts.stdin } : {}), ...(opts.batch ? { batch: true } : {}) },
+      { ...run, userId, ...(opts.stdin ? { stdin: opts.stdin } : {}), ...(opts.batch ? { batch: true } : {}), _otel: traceCarrier() },
       {
         jobId,
         attempts: 2,
@@ -182,6 +200,7 @@ async function enqueueRun(run: RunRequest, userId: string, opts: { stdin?: strin
         removeOnFail: { age: 86400, count: 5000 },
       }
     );
+    jobsEnqueued.add(1, { kind: opts.batch ? "batch" : "run" });
   } catch (enqueueErr) {
     logger.error({ err: enqueueErr, jobId }, "executionQueue.add failed; updating ExecutionLog status to failed");
     await prisma.executionLog

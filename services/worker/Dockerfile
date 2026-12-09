@@ -36,4 +36,5 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/services/api ./services/api
 COPY --from=build /repo/services/worker ./services/worker
 WORKDIR /repo/services/worker
-CMD ["node", "dist/index.js"]
+# --require loads OpenTelemetry before the app (a no-op without OTEL_EXPORTER_OTLP_ENDPOINT).
+CMD ["node", "--require", "./dist/lib/telemetry.js", "dist/index.js"]
