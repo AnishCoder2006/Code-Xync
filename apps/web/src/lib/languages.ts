@@ -27,9 +27,9 @@ export const LANGUAGES: LanguageInfo[] = [
   { id: "perl", label: "Perl", monaco: "perl", file: "main.pl", run: true, color: "#39457e" },
   { id: "lua", label: "Lua", monaco: "lua", file: "main.lua", run: true, color: "#000080" },
   { id: "bash", label: "Bash", monaco: "shell", file: "main.sh", run: true, color: "#4eaa25" },
+  { id: "cpp", label: "C++", monaco: "cpp", file: "main.cpp", run: true, color: "#00599c" },
+  { id: "c", label: "C", monaco: "c", file: "main.c", run: true, color: "#a8b9cc" },
   // Edit only
-  { id: "c", label: "C", monaco: "c", file: "main.c", run: false, color: "#a8b9cc" },
-  { id: "cpp", label: "C++", monaco: "cpp", file: "main.cpp", run: false, color: "#00599c" },
   { id: "csharp", label: "C#", monaco: "csharp", file: "Program.cs", run: false, color: "#68217a" },
   { id: "go", label: "Go", monaco: "go", file: "main.go", run: false, color: "#00add8" },
   { id: "rust", label: "Rust", monaco: "rust", file: "main.rs", run: false, color: "#ce422b" },

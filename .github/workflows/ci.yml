@@ -155,7 +155,7 @@ jobs:
       - name: Build sandbox images
         run: |
           # One image per runnable language (services/worker/src/sandbox/languages.ts).
-          for lang in node python typescript ruby php scripts java; do
+          for lang in node python typescript ruby php scripts java cpp; do
             docker build -f infra/docker/sandbox-images/$lang.Dockerfile -t codesync-sandbox-$lang infra/docker/sandbox-images
           done
       - name: Apply migrations

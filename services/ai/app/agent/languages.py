@@ -20,6 +20,8 @@ AI_LANGUAGES: Dict[str, Tuple[str, List[str]]] = {
     "perl": ("main.pl", ["perl"]),
     "lua": ("main.lua", ["lua5.4"]),
     "bash": ("main.sh", ["bash"]),
+    "cpp": ("main.cpp", ["run-cpp"]),
+    "c": ("main.c", ["run-c"]),
 }
 
 # tree-sitter node types that define a named function/method, per grammar.
@@ -33,9 +35,12 @@ FUNCTION_NODE_TYPES: Dict[str, Tuple[str, ...]] = {
     "perl": ("function_definition",),
     "lua": ("function_definition_statement", "local_function_definition_statement"),
     "bash": ("function_definition",),
+    # C/C++: the name is inside the declarator chain (edit_applier._c_function_name).
+    "cpp": ("function_definition",),
+    "c": ("function_definition",),
 }
 
-_ALIASES = {"py": "python", "js": "javascript", "jsx": "javascript", "ts": "typescript", "tsx": "typescript", "sh": "bash"}
+_ALIASES = {"py": "python", "js": "javascript", "jsx": "javascript", "ts": "typescript", "tsx": "typescript", "sh": "bash", "c++": "cpp", "cc": "cpp"}
 
 
 def normalize(language: str) -> str:

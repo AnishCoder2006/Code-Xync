@@ -250,6 +250,10 @@ services:
     <<: *sandbox
     image: codesync-sandbox-scripts
     build: { context: ./sandbox-images, dockerfile: scripts.Dockerfile }
+  sandbox-cpp:
+    <<: *sandbox
+    image: codesync-sandbox-cpp
+    build: { context: ./sandbox-images, dockerfile: cpp.Dockerfile }
   sandbox-java:
     <<: *sandbox
     image: codesync-sandbox-java

@@ -1,0 +1,8 @@
+#!/bin/sh
+# run-cpp <file.cpp> [args...]: compile into the exec tmpfs /build, then run the binary.
+# Flags must match the precompiled <bits/stdc++.h> in cpp.Dockerfile (-std=gnu++17 -O2).
+# Compiler messages go to stderr; a compile error exits 1 and nothing runs.
+src="$1"
+shift
+g++ -std=gnu++17 -O2 -pipe -o /build/a.out "$src" || exit 1
+exec /build/a.out "$@"

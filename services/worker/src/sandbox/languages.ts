@@ -17,6 +17,10 @@ export type RunSpec = {
   runners: string[];
   /** Override of SANDBOX_LIMITS.timeoutMs (container start included). */
   timeoutMs?: number;
+  /** Override of SANDBOX_LIMITS.memoryMb. */
+  memoryMb?: number;
+  /** Compiled languages only: exec-able tmpfs at /build for the binary (hardening.ts). */
+  execTmpfsMb?: number;
 };
 
 export const RUNNERS: Record<string, RunSpec> = {
@@ -34,6 +38,24 @@ export const RUNNERS: Record<string, RunSpec> = {
   perl: { image: "codesync-sandbox-scripts", file: "main.pl", argv: ["perl"], runners: ["perl"] },
   lua: { image: "codesync-sandbox-scripts", file: "main.lua", argv: ["lua5.4"], runners: ["lua5.4", "lua"] },
   bash: { image: "codesync-sandbox-scripts", file: "main.sh", argv: ["bash"], runners: ["bash", "sh"] },
+  // Compiled: run-cpp / run-c (infra/docker/sandbox-images) compile into /build, then exec.
+  // The timeout includes compilation (precompiled <bits/stdc++.h> keeps it short).
+  cpp: {
+    image: "codesync-sandbox-cpp",
+    file: "main.cpp",
+    argv: ["run-cpp"],
+    runners: ["run-cpp"],
+    timeoutMs: 15000,
+    execTmpfsMb: 64,
+  },
+  c: {
+    image: "codesync-sandbox-cpp",
+    file: "main.c",
+    argv: ["run-c"],
+    runners: ["run-c"],
+    timeoutMs: 10000,
+    execTmpfsMb: 64,
+  },
   java: {
     image: "codesync-sandbox-java",
     file: "Main.java",
@@ -46,7 +68,7 @@ export const RUNNERS: Record<string, RunSpec> = {
 };
 
 // Older callers used "sh" for bash.
-const ALIASES: Record<string, string> = { sh: "bash", py: "python", js: "javascript", ts: "typescript" };
+const ALIASES: Record<string, string> = { sh: "bash", py: "python", js: "javascript", ts: "typescript", "c++": "cpp", cc: "cpp" };
 
 export function runSpecFor(language: string): RunSpec | null {
   const id = ALIASES[language] ?? language;

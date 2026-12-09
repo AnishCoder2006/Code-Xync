@@ -1,0 +1,7 @@
+#!/bin/sh
+# run-c <file.c> [args...]: compile into the exec tmpfs /build, then run the binary.
+# Compiler messages go to stderr; a compile error exits 1 and nothing runs.
+src="$1"
+shift
+gcc -std=gnu17 -O2 -pipe -o /build/a.out "$src" -lm || exit 1
+exec /build/a.out "$@"

@@ -9,6 +9,7 @@ import { hardeningArgs } from "./hardening";
 import { warmPool } from "./warmPool";
 import { runSpecFor } from "./languages";
 import { prisma } from "../lib/prisma";
+import { recordStages } from "../lib/tracing";
 
 const execFileAsync = promisify(execFile);
 
@@ -171,7 +172,7 @@ export const runInDocker = async (
     const stdin = isSnapshot ? undefined : snapshotOptions?.stdin;
 
     // Docker run flags constructed from SANDBOX_LIMITS (hardening.ts: shared with the warm pool)
-    const dockerArgs = ["run", ...(stdin !== undefined ? ["-i"] : []), "--name", containerName, "--rm", ...hardeningArgs()];
+    const dockerArgs = ["run", ...(stdin !== undefined ? ["-i"] : []), "--name", containerName, "--rm", ...hardeningArgs({ memoryMb: spec.memoryMb, execTmpfsMb: spec.execTmpfsMb })];
 
     // B7: interactive single-file node/python jobs may take a pre-started, single-use
     // container from the warm pool (same hardening flags); the program is piped over stdin.
@@ -422,6 +423,7 @@ export const runInDocker = async (
     });
   } finally {
     await writeTiming(redis, jobId, timing);
+    recordStages(timing);
     // Timer and container + temp dir cleanup happens in finally block in all exit paths
     if (timeoutTimer) {
       clearTimeout(timeoutTimer);

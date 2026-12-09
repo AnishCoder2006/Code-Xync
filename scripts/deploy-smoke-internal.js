@@ -58,22 +58,59 @@ async function main() {
   // Interactive run path (single FILE mounted), enqueued like the API does; batch:true
   // skips the terminal-ready wait. Read the result the worker writes to Redis.
   const connection = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: null });
-  try {
-    const queue = new Queue("code_execution", { connection });
+  const queue = new Queue("code_execution", { connection });
+  const runJob = async (language, code, stdin) => {
     const jobId = randomUUID();
-    await queue.add("run", { roomId: "deploy-smoke", language: "javascript", code: "console.log('run-' + (6*7))", batch: true },
+    await queue.add("run", { roomId: "deploy-smoke", language, code, batch: true, ...(stdin ? { stdin } : {}) },
       { jobId, attempts: 1, removeOnComplete: true, removeOnFail: true });
     let raw = null;
-    for (let i = 0; i < 300 && !raw; i++) {
+    for (let i = 0; i < 400 && !raw; i++) {
       raw = await connection.get(`execution:result:${jobId}`);
       if (!raw) await new Promise((r) => setTimeout(r, 100));
     }
-    const res = raw ? JSON.parse(raw) : null;
-    record(!!res && res.status === "passed" && res.stdout.includes("run-42"), "sandbox-run-job",
-      res ? JSON.stringify({ status: res.status, stdout: res.stdout, stderr: res.stderr, sandbox: res.sandbox }).slice(0, 400) : "no result in 30s");
-    await queue.close();
+    return raw ? JSON.parse(raw) : null;
+  };
+  const show = (res) => (res ? JSON.stringify({ status: res.status, stdout: res.stdout, stderr: res.stderr.slice(0, 160), ms: res.runTimeMs }).slice(0, 400) : "no result in 40s");
+
+  try {
+    const res = await runJob("javascript", "console.log('run-' + (6*7))");
+    record(!!res && res.status === "passed" && res.stdout.includes("run-42"), "sandbox-run-job", show(res));
   } catch (e) { record(false, "sandbox-run-job", e.message); }
+
+  // C++: compiled into the exec tmpfs (/build) with the precompiled <bits/stdc++.h>; stdin piped.
+  try {
+    const cpp = "#include <bits/stdc++.h>\nusing namespace std;\nint main(){ios::sync_with_stdio(false);cin.tie(nullptr);long long a,b;cin>>a>>b;cout<<a+b<<'\\n';}\n";
+    const res = await runJob("cpp", cpp, "40 2\n");
+    record(!!res && res.status === "passed" && res.stdout.trim() === "42", "cpp-run-job", show(res));
+  } catch (e) { record(false, "cpp-run-job", e.message); }
+  try {
+    const res = await runJob("cpp", "int main() { return undefined_name; }\n");
+    record(!!res && res.status === "failed" && /error/.test(res.stderr), "cpp-compile-error-reported", show(res));
+  } catch (e) { record(false, "cpp-compile-error-reported", e.message); }
+  try {
+    const res = await runJob("c", "#include <stdio.h>\nint main(void){int a,b;scanf(\"%d %d\",&a,&b);printf(\"%d\\n\",a*b);return 0;}\n", "6 7\n");
+    record(!!res && res.status === "passed" && res.stdout.trim() === "42", "c-run-job", show(res));
+  } catch (e) { record(false, "c-run-job", e.message); }
+  await queue.close();
   connection.disconnect();
+
+  // Starter template, race-free: a brand-new C++ room is loaded by BOTH sync nodes at the
+  // same moment. Exactly one ProjectFile INSERT wins; both nodes must serve one copy.
+  try {
+    const { prisma } = require("/repo/services/api/dist/lib/prisma");
+    const room = await prisma.room.create({ data: { title: "deploy-smoke template", ownerId: "deploy-smoke", defaultLang: "cpp" } });
+    const text = (node) =>
+      getJson(`http://${node}:4001/room/${room.id}/text`, { headers: { "x-internal-secret": SECRET } }).then((r) => r.body.content);
+    await Promise.all([text("sync1"), text("sync2")]);
+    await new Promise((r) => setTimeout(r, 500)); // let the loser apply the winner's state
+    const [a, b] = await Promise.all([text("sync1"), text("sync2")]);
+    const files = await prisma.projectFile.findMany({ where: { roomId: room.id } });
+    const mains = (a.match(/int main\(\)/g) || []).length;
+    const ok = a === b && a.startsWith("#include <bits/stdc++.h>") && mains === 1 && files.length === 1 && files[0].path === "main.cpp";
+    record(ok, "template-once-across-nodes", JSON.stringify({ sameOnBothNodes: a === b, mainCount: mains, files: files.map((f) => f.path), chars: a.length }));
+    await prisma.projectFile.deleteMany({ where: { roomId: room.id } });
+    await prisma.room.delete({ where: { id: room.id } });
+  } catch (e) { record(false, "template-once-across-nodes", e.message); }
 
   process.exit(results.every(Boolean) ? 0 : 1);
 }
