@@ -1,73 +1,262 @@
-# Production composition: API, sync, worker, AI service + Nginx.
-# Database = Supabase (external); this file has no postgres service.
-version: "3.9"
+# Production composition (plan Part 3.1): Nginx -> web, api, sync-lb -> sync1 + sync2;
+# worker, ai, redis, qdrant, postgres, and a one-shot `prisma migrate deploy`.
+#
+#   cp .env.example .env            # fill in Clerk keys (+ optional LLM key)
+#   (APP_ENV_FILE=<path> uses another runtime env file instead of the repo-root .env)
+#   docker compose -f infra/docker/docker-compose.prod.yml --env-file .env --profile sandbox-images build
+#   docker compose -f infra/docker/docker-compose.prod.yml --env-file .env up -d --build
+#
+# Supabase instead of the bundled Postgres: set PROD_DATABASE_URL (pooled, :6543) and
+# PROD_DIRECT_URL (direct, :5432) in .env. The bundled postgres then just sits idle;
+# remove it from this file if you don't want it running.
+#
+# Paths below are relative to this file (infra/docker).
+name: codesync
+
+x-node-health: &node-health
+  interval: 10s
+  timeout: 3s
+  retries: 12
+  start_period: 20s
+
+x-app-env: &app-env
+  # Values from .env (via env_file) are overridden here with in-network addresses.
+  REDIS_URL: redis://redis:6379
+  QDRANT_URL: http://qdrant:6333
+  AI_SERVICE_URL: http://ai:8000
+  API_SERVICE_URL: http://api:4000
+  SYNC_SERVICE_URL: http://sync-lb:4000
+  # PROD_* (not DATABASE_URL) so a dev .env pointing at localhost can't leak in.
+  DATABASE_URL: ${PROD_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/codesync}
+  DIRECT_URL: ${PROD_DIRECT_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/codesync}
+  NODE_ENV: production
+  # The API/sync (@clerk/express, @clerk/backend) read the publishable key without the
+  # NEXT_PUBLIC_ prefix; one value in .env serves both names.
+  CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
+  # Service-to-service secret; the code's built-in default is public, so prod requires one.
+  INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?set INTERNAL_API_SECRET in .env (e.g. openssl rand -hex 32)}
 
 services:
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "${HTTP_PORT:-80}:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - api
-      - sync1
-      - sync2
+      web: { condition: service_healthy }
+      api: { condition: service_healthy }
+      sync-lb: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      <<: *node-health
+
+  web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
+    image: codesync-web
+    restart: unless-stopped
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
+    expose: ["3000"]
+    healthcheck:
+      # A static file outside the Clerk middleware: healthy = the Next server is serving.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/monaco/vs/loader.js').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      <<: *node-health
+
+  migrate:
+    # One-shot: applies prisma/migrations, then exits 0. api/sync/worker wait for it.
+    image: codesync-api
+    build:
+      context: ../..
+      dockerfile: services/api/Dockerfile
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
+    environment: *app-env
+    working_dir: /repo
+    command: ["npx", "prisma", "migrate", "deploy", "--schema", "prisma/schema.prisma"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
 
   api:
-    build: ../../services/api
+    image: codesync-api
+    build:
+      context: ../..
+      dockerfile: services/api/Dockerfile
     restart: unless-stopped
-    env_file: ../../.env
-    expose:
-      - "4000"
-
-  # Two sync nodes (Week 4 Task 6). Nginx balances WebSockets and HTTP across both;
-  # Redis Pub/Sub relays edits between them. NODE_ID shows up in /health and logs.
-  sync1:
-    build: ../../services/sync
-    restart: unless-stopped
-    env_file: ../../.env
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
     environment:
-      NODE_ID: sync1
+      <<: *app-env
+      API_PORT: "4000"
+    expose: ["4000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      <<: *node-health
+
+  sync1: &sync
+    image: codesync-sync
+    build:
+      context: ../../services/sync
+    restart: unless-stopped
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
+    environment:
+      <<: *app-env
       SYNC_PORT: "4001"
-    expose:
-      - "4001"
+      NODE_ID: sync1
+    expose: ["4001"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      <<: *node-health
 
   sync2:
-    build: ../../services/sync
-    restart: unless-stopped
-    env_file: ../../.env
+    <<: *sync
     environment:
-      NODE_ID: sync2
+      <<: *app-env
       SYNC_PORT: "4001"
-    expose:
-      - "4001"
+      NODE_ID: sync2
+
+  sync-lb:
+    # The project's own WebSocket-aware balancer (services/sync/src/lb-proxy.ts, Week 4
+    # Task 6). Nginx and the internal services (api, ai) all reach sync through it, and
+    # the API's /status lists both nodes via its /__lb/status endpoint.
+    image: codesync-sync
+    restart: unless-stopped
+    environment:
+      LB_PORT: "4000"
+      SYNC_BACKENDS: sync1:4001,sync2:4001
+    command: ["node", "dist/lb-proxy.js"]
+    expose: ["4000"]
+    depends_on:
+      sync1: { condition: service_healthy }
+      sync2: { condition: service_healthy }
 
   worker:
-    build: ../../services/worker
+    image: codesync-worker
+    build:
+      context: ../..
+      dockerfile: services/worker/Dockerfile
     restart: unless-stopped
-    env_file: ../../.env
-    # Needs Docker socket access to spawn sandboxes — run on a separate VM in real prod (design doc 3.3)
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
+    environment:
+      <<: *app-env
+      SANDBOX_TMP_DIR: /var/lib/codesync/sandbox
     volumes:
+      # Starts sandboxes on the host daemon. Socket access = root on the host; run the
+      # worker on a separate VM in real production (design doc 3.3).
       - /var/run/docker.sock:/var/run/docker.sock
+      # Same path on host and in the container: the daemon resolves `docker run -v`
+      # source paths on the host (plan 3.1a).
+      - /var/lib/codesync/sandbox:/var/lib/codesync/sandbox
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
 
   ai:
-    build: ../../services/ai
+    image: codesync-ai
+    build:
+      context: ../../services/ai
     restart: unless-stopped
-    env_file: ../../.env
-    expose:
-      - "8000"
+    env_file:
+      - path: ${APP_ENV_FILE:-../../.env}
+        required: false
+    environment:
+      <<: *app-env
+      FASTEMBED_CACHE_PATH: /models
+    volumes:
+      - aimodels:/models
+    expose: ["8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+      qdrant: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      <<: *node-health
 
   redis:
     image: redis:7
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.12.4
     restart: unless-stopped
     volumes:
       - qdrantdata:/qdrant/storage
 
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: codesync
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "codesync"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- Sandbox images (built once; the worker starts them on the host daemon) ----
+  # docker compose -f infra/docker/docker-compose.prod.yml --profile sandbox-images build
+  sandbox-python: &sandbox
+    profiles: ["sandbox-images"]
+    image: codesync-sandbox-python
+    build: { context: ./sandbox-images, dockerfile: python.Dockerfile }
+  sandbox-node:
+    <<: *sandbox
+    image: codesync-sandbox-node
+    build: { context: ./sandbox-images, dockerfile: node.Dockerfile }
+  sandbox-typescript:
+    <<: *sandbox
+    image: codesync-sandbox-typescript
+    build: { context: ./sandbox-images, dockerfile: typescript.Dockerfile }
+  sandbox-ruby:
+    <<: *sandbox
+    image: codesync-sandbox-ruby
+    build: { context: ./sandbox-images, dockerfile: ruby.Dockerfile }
+  sandbox-php:
+    <<: *sandbox
+    image: codesync-sandbox-php
+    build: { context: ./sandbox-images, dockerfile: php.Dockerfile }
+  sandbox-scripts:
+    <<: *sandbox
+    image: codesync-sandbox-scripts
+    build: { context: ./sandbox-images, dockerfile: scripts.Dockerfile }
+  sandbox-java:
+    <<: *sandbox
+    image: codesync-sandbox-java
+    build: { context: ./sandbox-images, dockerfile: java.Dockerfile }
+
 volumes:
+  pgdata:
+  redisdata:
   qdrantdata:
+  aimodels:

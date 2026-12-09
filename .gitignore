@@ -26,3 +26,6 @@ tests/playwright/.pw-ui-pids
 
 # local dev build dir (NEXT_DIST_DIR=.next-d)
 .next-d/
+
+# Throwaway env written by scripts/deploy-smoke.sh
+infra/docker/.smoke.env

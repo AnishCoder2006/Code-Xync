@@ -2,7 +2,18 @@
 import { languageInfo } from "./languages";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
-export const SYNC_URL = process.env.NEXT_PUBLIC_SYNC_URL || "ws://localhost:4001";
+/**
+ * NEXT_PUBLIC_SYNC_URL may be absolute (ws://localhost:4001) or a same-origin path
+ * (/sync, behind Nginx in production). A path becomes ws(s)://<current host><path> in
+ * the browser, so one production image works on any domain. Sockets only open in the
+ * browser; on the server the raw value is kept and never used.
+ */
+function resolveSyncUrl(raw: string): string {
+  if (!raw.startsWith("/") || typeof window === "undefined") return raw;
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${window.location.host}${raw.replace(/\/$/, "")}`;
+}
+export const SYNC_URL = resolveSyncUrl(process.env.NEXT_PUBLIC_SYNC_URL || "ws://localhost:4001");
 
 export type GetToken = () => Promise<string | null>;
 

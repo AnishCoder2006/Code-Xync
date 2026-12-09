@@ -98,18 +98,26 @@ export const runInDocker = async (
   }
   const timeoutMs = spec.timeoutMs ?? SANDBOX_LIMITS.timeoutMs;
 
-  // Set up temp directory
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), `job-${jobId}-`));
+  // Set up temp directory. The path is handed to `docker run -v`, which the Docker
+  // daemon resolves on the HOST. When the worker itself runs in a container (prod
+  // compose), SANDBOX_TMP_DIR must be a host directory bind-mounted into the worker at
+  // the same path, so the worker's path and the daemon's path are the same file.
+  const tmpBase = process.env.SANDBOX_TMP_DIR || os.tmpdir();
+  await fs.mkdir(tmpBase, { recursive: true });
+  const tmpDir = await fs.mkdtemp(path.join(tmpBase, `job-${jobId}-`));
+  // mkdtemp creates 0700 owned by the worker's user; the sandbox runs as uid 10001
+  // (limits.ts) and must be able to read the mounted files on a Linux host.
+  await fs.chmod(tmpDir, 0o755);
   const isSnapshot = !!(snapshotOptions?.isSnapshot || snapshotOptions?.files);
 
   if (isSnapshot && snapshotOptions?.files) {
     for (const [relPath, content] of Object.entries(snapshotOptions.files)) {
       const fullPath = path.join(tmpDir, relPath);
-      await fs.mkdir(path.dirname(fullPath), { recursive: true });
-      await fs.writeFile(fullPath, content);
+      await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o755 });
+      await fs.writeFile(fullPath, content, { mode: 0o644 });
     }
   } else {
-    await fs.writeFile(path.join(tmpDir, spec.file), code);
+    await fs.writeFile(path.join(tmpDir, spec.file), code, { mode: 0o644 });
   }
 
   let timeoutTimer: NodeJS.Timeout | null = null;
