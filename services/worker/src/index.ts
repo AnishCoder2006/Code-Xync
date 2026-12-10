@@ -18,7 +18,7 @@ const activeContainers = new Set<string>();
 const worker = new Worker(
   "code_execution",
   async (job: Job) => {
-    const { code, language, roomId, files, command, isSnapshot, stdin, batch, _otel } = job.data;
+    const { code, language, roomId, files, command, isSnapshot, stdin, batch, interactive, skipReady, userId, _otel } = job.data;
     const jobId = job.id as string;
     const containerName = `codesync-job-${jobId}`;
     activeContainers.add(containerName);
@@ -28,7 +28,7 @@ const worker = new Worker(
     try {
       const result = await withJobSpan(
         _otel,
-        { "job.id": jobId, "job.language": language, "job.attempt": job.attemptsMade + 1, "job.kind": files ? "sandbox" : batch ? "batch" : "run" },
+        { "job.id": jobId, "job.language": language, "job.attempt": job.attemptsMade + 1, "job.kind": files ? "sandbox" : batch ? "batch" : interactive ? "interactive" : "run" },
         () => runInDocker(
         jobId,
         roomId,
@@ -43,7 +43,10 @@ const worker = new Worker(
           pickedAt: job.processedOn,
           stdin: typeof stdin === "string" && stdin.length > 0 ? stdin : undefined,
           // Test-case batches have no terminal listening, so don't wait for its ready signal.
-          skipReady: !!batch,
+          skipReady: !!batch || !!skipReady,
+          // Input typed live in the terminal; only the user who started the run may type.
+          interactive: !!interactive && !batch && !files && !(typeof stdin === "string" && stdin.length > 0),
+          ownerId: typeof userId === "string" ? userId : undefined,
         }
       ));
       return result;

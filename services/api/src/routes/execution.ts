@@ -200,12 +200,19 @@ const stdinError = (stdin: unknown): string | null => {
  * Audit log row ('queued') first, then the job. `stdin` is piped to the program;
  * `batch` jobs have no live terminal, so the worker doesn't wait for a ready signal.
  */
-async function enqueueRun(run: RunRequest, userId: string, jobId: string, opts: { stdin?: string; batch?: boolean } = {}): Promise<string> {
+async function enqueueRun(run: RunRequest, userId: string, jobId: string, opts: { stdin?: string; batch?: boolean; interactive?: boolean } = {}): Promise<string> {
   await prisma.executionLog.create({ data: { roomId: run.roomId, userId, jobId, status: "queued" } });
   try {
     await executionQueue.add(
       "run",
-      { ...run, userId, ...(opts.stdin ? { stdin: opts.stdin } : {}), ...(opts.batch ? { batch: true } : {}), _otel: traceCarrier() },
+      {
+        ...run,
+        userId,
+        ...(opts.stdin ? { stdin: opts.stdin } : {}),
+        ...(opts.batch ? { batch: true } : {}),
+        ...(opts.interactive ? { interactive: true } : {}),
+        _otel: traceCarrier(),
+      },
       {
         jobId,
         attempts: 2,
@@ -236,7 +243,10 @@ router.post("/", async (req: Request, res: Response) => {
     const admission = await admit(redisConnection, { rateKey: userRateKey(req.user!.id), limit: EXECUTION_RATE_PER_MIN(), jobIds: [jobId] });
     if (!admitted(res, admission, "run", `Rate limit exceeded. Maximum ${EXECUTION_RATE_PER_MIN()} requests per minute allowed.`)) return;
     try {
-      await enqueueRun(run, req.user!.id, jobId, { stdin: req.body.stdin || undefined });
+      // No input given up front: an interactive run. The program's stdin stays open and the
+      // person who started it types into the terminal (sync -> Redis -> worker -> container).
+      const stdin = req.body.stdin || undefined;
+      await enqueueRun(run, req.user!.id, jobId, { stdin, interactive: !stdin });
       res.json({ jobId });
     } catch {
       await releaseAdmission(redisConnection, [jobId]).catch(() => {});

@@ -42,6 +42,14 @@ export interface SnapshotOptions {
   stdin?: string;
   /** Don't wait for the terminal's ready signal (no one is watching live: test-case batches). */
   skipReady?: boolean;
+  /**
+   * Interactive run (no input given up front): stdin stays open. The sync service appends
+   * typed input to Redis list execution:stdin:<jobId> and notifies on channel
+   * room:<roomId>:execution:<jobId>:stdin; the worker drains the list in order. Only entries
+   * from ownerId (the user who started the run) are used.
+   */
+  interactive?: boolean;
+  ownerId?: string;
 }
 
 /**
@@ -67,8 +75,26 @@ export interface SnapshotOptions {
 export const START_MARKER = "\u001eCODESYNC-START\u001e";
 const START_WRAPPER = `printf '\\036CODESYNC-START\\036' >&2; exec "$0" "$@"`;
 const START_TIMEOUT_MS = () => Number(process.env.SANDBOX_START_TIMEOUT_MS || 20000);
-const wrapEntry = (entry: string, image: string, args: string[]) =>
-  ["--entrypoint", "/bin/sh", image, "-c", START_WRAPPER, entry, ...args];
+/**
+ * Interactive runs wait for a person, so wall-clock time is not the program's cost. They
+ * get the language's run limit as CPU time (RLIMIT_CPU via `ulimit -t`, enforced by the
+ * kernel: SIGXCPU, exit 152) and a separate wall-clock cap for the whole session.
+ */
+const INTERACTIVE_WALL_MS = () => Number(process.env.SANDBOX_INTERACTIVE_TIMEOUT_MS || 120000);
+const MAX_INTERACTIVE_INPUT_BYTES = 64 * 1024;
+const SIGXCPU_EXIT = 128 + 24;
+const wrapEntry = (entry: string, image: string, args: string[], cpuSeconds?: number) => [
+  "--entrypoint", "/bin/sh", image, "-c",
+  // Soft limit = the budget (SIGXCPU, exit 152); hard limit 1 s later (SIGKILL) in case the
+  // program ignores SIGXCPU. Soft first: a hard limit below the current soft one is EINVAL.
+  // No `exec` here: the program must not be PID 1, because the kernel does not deliver
+  // default-action signals (SIGXCPU) to a namespace's init; the shell stays PID 1 and
+  // returns the program's status (128 + signal when it was killed by one).
+  cpuSeconds
+    ? START_WRAPPER.replace('; exec "$0" "$@"', `; ulimit -St ${cpuSeconds}; ulimit -Ht ${cpuSeconds + 1}; "$0" "$@"`)
+    : START_WRAPPER,
+  entry, ...args,
+];
 
 const writeTiming = async (redis: Redis, jobId: string, t: Record<string, number | string | undefined>) => {
   try {
@@ -138,6 +164,7 @@ export const runInDocker = async (
   }
 
   let timeoutTimer: NodeJS.Timeout | null = null;
+  let stdinSub: Redis | null = null; // interactive runs: subscription to typed input
   const timing: Record<string, number | string | undefined> = {
     enqueuedAt: snapshotOptions?.enqueuedAt,
     pickedAt: snapshotOptions?.pickedAt,
@@ -186,15 +213,25 @@ export const runInDocker = async (
     // Program input: the warm pool already uses stdin to hand over the program, so a run
     // with input always takes a fresh container with stdin attached (-i).
     const stdin = isSnapshot ? undefined : snapshotOptions?.stdin;
+    const interactive = !isSnapshot && stdin === undefined && !!snapshotOptions?.interactive;
+    const cpuSeconds = interactive ? Math.ceil(timeoutMs / 1000) : undefined;
 
-    // Docker run flags constructed from SANDBOX_LIMITS (hardening.ts: shared with the warm pool)
-    const dockerArgs = ["run", ...(stdin !== undefined ? ["-i"] : []), "--name", containerName, "--rm", ...hardeningArgs({ memoryMb: spec.memoryMb, execTmpfsMb: spec.execTmpfsMb })];
+    // Docker run flags constructed from SANDBOX_LIMITS (hardening.ts: shared with the warm pool).
+    // Interactive runs: unbuffered Python output and line-by-line C/C++ output (run-cpp/run-c
+    // read CODESYNC_INTERACTIVE), so a prompt shows up before the program waits for input.
+    const dockerArgs = [
+      "run",
+      ...(stdin !== undefined || interactive ? ["-i"] : []),
+      "--name", containerName, "--rm",
+      ...hardeningArgs({ memoryMb: spec.memoryMb, execTmpfsMb: spec.execTmpfsMb }),
+      ...(interactive ? ["-e", "PYTHONUNBUFFERED=1", "-e", "CODESYNC_INTERACTIVE=1"] : []),
+    ];
 
     // B7: interactive single-file node/python jobs may take a pre-started, single-use
     // container from the warm pool (same hardening flags); the program is piped over stdin.
     // Snapshot (AI test) and bash jobs always use a fresh container.
     const warm =
-      !isSnapshot && stdin === undefined && (image === "codesync-sandbox-python" || image === "codesync-sandbox-node")
+      !isSnapshot && stdin === undefined && !interactive && (image === "codesync-sandbox-python" || image === "codesync-sandbox-node")
         ? warmPool.claim(image === "codesync-sandbox-python" ? "python" : "javascript")
         : null;
     if (warm) containerName = warm.name;
@@ -215,7 +252,7 @@ export const runInDocker = async (
       const filePath = path.join(tmpDir, spec.file);
       dockerArgs.push("-v", `${filePath}:/app/${spec.file}:ro`);
       const [entry, ...args] = spec.argv;
-      dockerArgs.push(...wrapEntry(entry, image, [...args, `/app/${spec.file}`]));
+      dockerArgs.push(...wrapEntry(entry, image, [...args, `/app/${spec.file}`], cpuSeconds));
     }
 
     return await new Promise<ExecutionResult>((resolve, reject) => {
@@ -238,6 +275,57 @@ export const runInDocker = async (
         // A program that exits without reading all its input closes the pipe: not an error.
         child.stdin?.on("error", () => {});
         child.stdin?.end(stdin);
+      } else if (interactive) {
+        child.stdin?.on("error", () => {});
+        // Typed input: entries {userId, clientId, type: "stdin"|"eof", data} in the run's
+        // list. Each accepted line is written to the program and echoed on the output channel,
+        // so everyone watching the room's terminal sees it (the typist's own terminal skips
+        // its own echo by clientId). Drained on every notification and once after subscribing,
+        // so input typed before this point is not lost.
+        let inputBytes = 0;
+        const listKey = `execution:stdin:${jobId}`;
+        let draining = false;
+        let again = false;
+        const drain = async () => {
+          if (draining) { again = true; return; }
+          draining = true;
+          try {
+            do {
+              again = false;
+              for (;;) {
+                const raw = await redis.lpop(listKey);
+                if (raw === null) break;
+                handleInput(raw);
+              }
+            } while (again);
+          } catch { /* Redis hiccup: the next notification retries */ } finally {
+            draining = false;
+          }
+        };
+        const handleInput = (raw: string) => {
+          if (isDone || !child.stdin || child.stdin.writableEnded) return;
+          let m: { userId?: string; clientId?: string; type?: string; data?: string };
+          try { m = JSON.parse(raw); } catch { return; }
+          if (!snapshotOptions?.ownerId || m.userId !== snapshotOptions.ownerId) return;
+          if (m.type === "eof") {
+            child.stdin.end();
+            void redis.publish(channel, JSON.stringify({ type: "input-eof", clientId: m.clientId }));
+            return;
+          }
+          if (m.type !== "stdin" || typeof m.data !== "string" || !m.data) return;
+          inputBytes += Buffer.byteLength(m.data);
+          if (inputBytes > MAX_INTERACTIVE_INPUT_BYTES) {
+            child.stdin.end();
+            void redis.publish(channel, JSON.stringify({ type: "stderr", data: `\n[Input limit of ${MAX_INTERACTIVE_INPUT_BYTES / 1024} KB reached; input closed]\n` }));
+            return;
+          }
+          child.stdin.write(m.data);
+          void redis.publish(channel, JSON.stringify({ type: "input", data: m.data, clientId: m.clientId }));
+        };
+        stdinSub = redis.duplicate();
+        stdinSub.on("error", () => {});
+        stdinSub.on("message", () => void drain());
+        void stdinSub.subscribe(`${channel}:stdin`).then(() => drain()).catch(() => {});
       }
       const markFirstOutput = () => {
         if (timing.firstOutputAt === undefined) timing.firstOutputAt = Date.now();
@@ -273,9 +361,11 @@ export const runInDocker = async (
         execFile("docker", ["rm", "-f", containerName], () => {});
         child.kill("SIGKILL");
 
-        const timeoutMsg = programStarted
-          ? `\nExecution timed out after ${timeoutMs / 1000}s.\n`
-          : `\nSandbox did not start within ${START_TIMEOUT_MS() / 1000}s (server busy); try again.\n`;
+        const timeoutMsg = !programStarted
+          ? `\nSandbox did not start within ${START_TIMEOUT_MS() / 1000}s (server busy); try again.\n`
+          : interactive
+          ? `\nStopped: interactive runs end after ${INTERACTIVE_WALL_MS() / 1000}s.\n`
+          : `\nExecution timed out after ${timeoutMs / 1000}s.\n`;
         if (stderrAccum.length < maxDbChars) {
           stderrAccum += timeoutMsg.slice(0, maxDbChars - stderrAccum.length);
         }
@@ -315,7 +405,7 @@ export const runInDocker = async (
         programStarted = true;
         timing.programStartAt = Date.now();
         if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (!isDone) timeoutTimer = setTimeout(onTimeout, timeoutMs);
+        if (!isDone) timeoutTimer = setTimeout(onTimeout, interactive ? INTERACTIVE_WALL_MS() : timeoutMs);
       };
       // The marker is the wrapper's first write; buffer stderr until it is complete.
       let preStart: string | null = warm ? null : "";
@@ -417,6 +507,11 @@ export const runInDocker = async (
           finalStatus = "timeout";
         } else if (isTruncated) {
           finalStatus = "truncated";
+        } else if (code === SIGXCPU_EXIT && interactive) {
+          finalStatus = "timeout";
+          const cpuMsg = `\nStopped: CPU time limit (${cpuSeconds}s) exceeded.\n`;
+          if (stderrAccum.length < maxDbChars) stderrAccum += cpuMsg.slice(0, maxDbChars - stderrAccum.length);
+          await redis.publish(channel, JSON.stringify({ type: "stderr", data: cpuMsg }));
         } else if (code === 137) {
           // Exit code 137 indicates OOM killer
           finalStatus = "killed";
@@ -464,6 +559,8 @@ export const runInDocker = async (
       });
     });
   } finally {
+    (stdinSub as Redis | null)?.disconnect(); // assigned inside the Promise callback
+    if (snapshotOptions?.interactive) await redis.del(`execution:stdin:${jobId}`).catch(() => 0);
     await writeTiming(redis, jobId, timing);
     recordStages(timing);
     // Timer and container + temp dir cleanup happens in finally block in all exit paths

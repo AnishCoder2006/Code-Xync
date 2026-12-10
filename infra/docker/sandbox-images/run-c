@@ -4,4 +4,9 @@
 src="$1"
 shift
 gcc -std=gnu17 -O2 -pipe -o /build/a.out "$src" -lm || exit 1
+# Interactive runs (CODESYNC_INTERACTIVE=1, stdin typed live): line-buffered stdout, so a
+# prompt line shows before the program waits for input. Otherwise fully buffered (fast).
+if [ "${CODESYNC_INTERACTIVE:-}" = 1 ] && command -v stdbuf >/dev/null 2>&1; then
+  exec stdbuf -oL /build/a.out "$@"
+fi
 exec /build/a.out "$@"

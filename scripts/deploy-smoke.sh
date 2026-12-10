@@ -114,5 +114,11 @@ INTERNAL=${PIPESTATUS[0]}
 cat "$LOG.internal" >> "$LOG"; rm -f "$LOG.internal"
 [ "$INTERNAL" = "0" ] || FAILS=$((FAILS + 1))
 
+log "--- interactive runs (typed input relayed to the program)"
+dc exec -T api node - < scripts/interactive-smoke-internal.js 2>&1 | tee -a "$LOG.internal"
+INTERACTIVE=${PIPESTATUS[0]}
+cat "$LOG.internal" >> "$LOG"; rm -f "$LOG.internal"
+[ "$INTERACTIVE" = "0" ] || FAILS=$((FAILS + 1))
+
 log "--- result: $FAILS failed check(s); log: $LOG"
 [ "$FAILS" = "0" ]

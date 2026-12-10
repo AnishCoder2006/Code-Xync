@@ -3,7 +3,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WebsocketProvider } from "y-websocket";
-import { AlertCircle, ArrowLeft, Eye, FlaskConical, History, Play, Search, Settings, Sparkles, TerminalSquare, Users, WandSparkles, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, Eye, FlaskConical, History, Keyboard, Play, Search, Settings, Sparkles, TerminalSquare, Users, WandSparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { TestCasesPanel, useTestCases } from "../../components/TestCases";
 import { ApiError, api, describeError, fileNameFor, languageLabel, roleLabel, type RoomDetail } from "../../lib/api";
@@ -21,6 +21,7 @@ import type { RunEnd } from "../../components/Terminal";
 import { ConnectionPill, CopyInvite, PresenceAvatars } from "../../components/RoomHeader";
 import { JoinRoomForm } from "../../components/JoinRoomForm";
 import { Button } from "../../components/ui/button";
+import { Textarea } from "../../components/ui/form";
 import { Alert, Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Separator, Skeleton, Spinner } from "../../components/ui/display";
 import { Hint } from "../../components/ui/overlay";
 
@@ -78,6 +79,23 @@ export default function RoomPage() {
   const [outputTab, setOutputTab] = useState<"output" | "tests">("output");
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const { cases } = useTestCases(provider);
+  // Custom input (CodeChef style): given up front, the whole text is the program's stdin.
+  // Empty = interactive run: type input in the terminal while the program runs.
+  // Per user and per room, kept in this browser.
+  const [showInput, setShowInput] = useState(false);
+  const [customInput, setCustomInputState] = useState("");
+  const [runMode, setRunMode] = useState<{ kind: "interactive" } | { kind: "input"; label: string }>({ kind: "interactive" });
+  const inputKey = `codesync:input:${roomId}`;
+  useEffect(() => {
+    if (!roomId) return;
+    const saved = window.localStorage.getItem(inputKey) ?? "";
+    setCustomInputState(saved);
+    if (saved) setShowInput(true);
+  }, [roomId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setCustomInput = (v: string) => {
+    setCustomInputState(v);
+    try { v ? window.localStorage.setItem(inputKey, v) : window.localStorage.removeItem(inputKey); } catch {}
+  };
   const retryIn = useCountdown(retryAt);
 
   /** silent: refresh in place (no loading screen, editor stays mounted). */
@@ -182,18 +200,24 @@ export default function RoomPage() {
     : null;
   const running = run.phase !== "idle";
 
-  // Run uses the selected test case's input, if the room has test cases.
+  // "Run this case" (Tests tab) uses the selected test case's input.
   const runCase = cases.find((c) => c.id === selectedCaseId) ?? cases[0];
-  const runInput = runCase?.input.trim() ? runCase.input : undefined;
+  const hasCustomInput = customInput.trim().length > 0;
 
-  const startRun = async () => {
+  /**
+   * Run: with custom input (or a test case's input) the program gets it all as stdin;
+   * without, it is an interactive run and reads what is typed in the terminal.
+   */
+  const startRun = async (fromCase?: { name: string; input: string }) => {
     if (runBlockedReason || running || retryIn > 0) return;
+    const stdin = fromCase ? (fromCase.input.trim() ? fromCase.input : undefined) : hasCustomInput ? customInput : undefined;
     setRunError(null);
     setOutputTab("output");
     setRun({ phase: "starting" });
+    setRunMode(stdin ? { kind: "input", label: fromCase ? fromCase.name : "custom input" } : { kind: "interactive" });
     try {
       const { jobId: id } = await api<{ jobId: string }>(getToken, "/execution", {
-        body: { roomId, code: getCodeRef.current(), language: room.language, ...(runInput ? { stdin: runInput } : {}) },
+        body: { roomId, code: getCodeRef.current(), language: room.language, ...(stdin ? { stdin } : {}) },
       });
       setJobId(id);
       setRun({ phase: "running", jobId: id });
@@ -211,7 +235,7 @@ export default function RoomPage() {
   const runDisabled = !!runBlockedReason || running || retryIn > 0;
 
   const runButton = (
-    <Button size="sm" variant="brand" onClick={startRun} disabled={runDisabled} title={runBlockedReason ?? undefined} data-testid="run-button">
+    <Button size="sm" variant="brand" onClick={() => startRun()} disabled={runDisabled} title={runBlockedReason ?? undefined} data-testid="run-button">
       {running ? <Spinner /> : <Play className="fill-current" />}
       {runLabel}
     </Button>
@@ -397,9 +421,23 @@ export default function RoomPage() {
                 </button>
               ))}
             </div>
-            {runInput && outputTab === "output" && (
+            {outputTab === "output" && (
+              <Hint label={hasCustomInput ? "Run gives the program this input" : "No input set: type input in the terminal while the program runs"}>
+                <Button
+                  size="sm"
+                  variant={showInput ? "secondary" : "ghost"}
+                  className="h-7 px-2"
+                  onClick={() => setShowInput((v) => !v)}
+                  aria-pressed={showInput}
+                  data-testid="custom-input-toggle"
+                >
+                  <Keyboard className="size-4" /> Input{hasCustomInput ? " (set)" : ""}
+                </Button>
+              </Hint>
+            )}
+            {running && outputTab === "output" && (
               <span className="inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 text-xs text-muted-foreground" data-testid="run-input-chip">
-                Input: {runCase!.name}
+                {runMode.kind === "input" ? `Input: ${runMode.label}` : "Interactive"}
               </span>
             )}
             <span
@@ -411,7 +449,10 @@ export default function RoomPage() {
               )}
             >
               {run.phase === "starting" && "Queuing your run…"}
-              {run.phase === "running" && `Running ${fileNameFor(room.language)}…`}
+              {run.phase === "running" &&
+                (runMode.kind === "interactive"
+                  ? `Running ${fileNameFor(room.language)}… type input in the terminal (Enter sends, Ctrl+D ends)`
+                  : `Running ${fileNameFor(room.language)}…`)}
               {lastEnd && (lastEnd.code === 0
                 ? "Finished: exit code 0"
                 : lastEnd.status === "timeout"
@@ -431,7 +472,36 @@ export default function RoomPage() {
           </div>
           {/* The terminal stays mounted on the Tests tab so a running job keeps streaming. */}
           <div className={cn("flex min-h-0 flex-1 flex-col", outputTab !== "output" && "hidden")}>
-            <Terminal roomId={roomId} jobId={jobId} getToken={getToken} syncUrl={syncOverride} theme={scheme} onEnd={onEnd} />
+            {showInput && (
+              <div className="flex items-start gap-2 border-b px-3 py-2" data-testid="custom-input-panel">
+                <Textarea
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  placeholder={"Custom input (stdin), e.g.\n3\n1 2 3\nLeave empty to type input while the program runs."}
+                  className="min-h-[64px] flex-1 resize-y font-mono text-xs"
+                  spellCheck={false}
+                  aria-label="Custom input"
+                  data-testid="custom-input"
+                />
+                <div className="flex flex-col gap-1">
+                  <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setCustomInput("")} disabled={!customInput} data-testid="custom-input-clear">
+                    Clear
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setShowInput(false)} aria-label="Hide input">
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              </div>
+            )}
+            <Terminal
+              roomId={roomId}
+              jobId={jobId}
+              getToken={getToken}
+              syncUrl={syncOverride}
+              theme={scheme}
+              interactive={runMode.kind === "interactive"}
+              onEnd={onEnd}
+            />
           </div>
           {outputTab === "tests" && (
             <TestCasesPanel
@@ -444,7 +514,7 @@ export default function RoomPage() {
               runBlockedReason={runBlockedReason ?? (retryIn > 0 ? `Rate limit reached. Try again in ${retryIn} s.` : null)}
               selectedId={selectedCaseId}
               onSelect={setSelectedCaseId}
-              onRunOne={startRun}
+              onRunOne={() => runCase && startRun({ name: runCase.name, input: runCase.input })}
               onRateLimited={(s) => setRetryAt(Date.now() + s * 1000)}
             />
           )}

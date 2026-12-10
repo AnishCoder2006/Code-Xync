@@ -114,7 +114,24 @@ after. Every number links to the file it comes from.
 - The compose files take `CODESYNC_REGISTRY` and `CODESYNC_TAG`, so one file serves both local builds and released
   images.
 
-**6. Sandboxed C/C++ in a hardened container.**
+**6. Program input: given up front, or typed live while the program runs.**
+- **Custom input:** fill the "Input" box and Run feeds it all to the program as stdin, like CodeChef.
+- **Interactive:** leave it empty and the terminal accepts typing while the program runs.
+  - Keystrokes are line-edited in the browser and travel
+    browser → WebSocket → sync → Redis → worker → the container's `stdin` (`docker run -i`).
+  - The sync service *appends* each line to a per-run Redis list and then notifies. Pub/sub alone loses input typed
+    before the worker subscribes, which the first test run caught.
+  - Only the user who started the run can type: the identity comes from the verified token, and the worker checks
+    it. Viewers can't type, and the rest of the room sees the input echoed.
+- **Time limits:** a program waiting for a person isn't charged for the wait.
+  - Interactive runs get the language's run limit as **CPU time** (`RLIMIT_CPU`), plus a 2-minute session cap.
+  - The program is deliberately *not* PID 1, because the kernel doesn't deliver default-action SIGXCPU to a
+    container's init.
+- **Prompts appear before input:** Python runs unbuffered and C/C++ output is line-buffered (`stdbuf`), so a
+  prompt shows before the program waits.
+- **Tests:** `scripts/interactive-smoke-internal.js` (7 checks) and `scripts/sync-input-check.js` (6 checks).
+
+**7. Sandboxed C/C++ in a hardened container.**
 - **Constraint:** the sandbox's `/tmp` is `noexec`, so a compiled binary cannot run there.
 - **Built:** compiles go into a per-job 64 MB `exec,nosuid` tmpfs, the only exception to the hardening.
 - **Faster compiles:** a precompiled `<bits/stdc++.h>` cuts compile time from 2.6–8.8 s to **0.5–1.1 s**.

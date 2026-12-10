@@ -428,7 +428,17 @@ control.on("message", (channel, raw) => {
   });
 });
 
-function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined) {
+/** Publisher for typed program input (a subscribed connection cannot publish). */
+let terminalPub: Redis | null = null;
+const MAX_INPUT_MESSAGE_BYTES = 4096;
+
+/**
+ * Terminal mode: streams one run's output to the browser, and relays what the user types
+ * back to the worker. Input messages are {type: "stdin", data, clientId} or {type: "eof"}.
+ * Viewers cannot send input; the worker additionally accepts input only from the user who
+ * started the run (it compares the userId stamped here, which comes from the verified token).
+ */
+function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined, userId: string, role: string) {
   if (!jobId) {
     ws.close(4000, "Missing jobId for terminal");
     return;
@@ -450,6 +460,32 @@ function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined
     subscriber.unsubscribe(channel).catch(() => {});
     subscriber.quit().catch(() => {});
   };
+  ws.on("message", (raw) => {
+    if (role === "VIEWER") return;
+    const text = raw.toString();
+    if (text.length > MAX_INPUT_MESSAGE_BYTES * 2) return;
+    let m: { type?: string; data?: unknown; clientId?: unknown };
+    try { m = JSON.parse(text); } catch { return; }
+    if (m.type !== "stdin" && m.type !== "eof") return;
+    if (m.type === "stdin" && (typeof m.data !== "string" || Buffer.byteLength(m.data) > MAX_INPUT_MESSAGE_BYTES)) return;
+    if (!terminalPub) {
+      terminalPub = new Redis(process.env.REDIS_URL || "redis://localhost:6380");
+      terminalPub.on("error", () => {});
+    }
+    const clientId = typeof m.clientId === "string" ? m.clientId.slice(0, 64) : undefined;
+    // Append to the run's input list, then notify. Pub/sub alone would drop anything typed
+    // before the worker subscribes (e.g. while the container starts); the list keeps it,
+    // in order, until the worker drains it.
+    const entry = JSON.stringify({ userId, clientId, type: m.type, ...(m.type === "stdin" ? { data: m.data } : {}) });
+    const listKey = `execution:stdin:${jobId}`;
+    void terminalPub
+      .multi()
+      .rpush(listKey, entry)
+      .expire(listKey, 600)
+      .publish(`${channel}:stdin`, "1")
+      .exec()
+      .catch(() => {});
+  });
   ws.on("close", () => {
     log(`Terminal client disconnected for job ${jobId}`);
     cleanup();
@@ -462,7 +498,7 @@ wss.on("connection", (ws: WebSocket, request: http.IncomingMessage, clientInfo: 
   const readOnly = role === "VIEWER";
   const parsedUrl = urlModule.parse(request.url || "", true);
   if (parsedUrl.query.mode === "terminal") {
-    handleTerminal(ws, roomId, parsedUrl.query.jobId as string | undefined);
+    handleTerminal(ws, roomId, parsedUrl.query.jobId as string | undefined, userId, role);
     return;
   }
 
