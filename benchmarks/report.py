@@ -414,11 +414,13 @@ def main():
         block = f"{BEGIN}\n{md}\n{END}"
         if BEGIN in readme and END in readme:
             readme = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END), lambda _: block, readme, flags=re.S)
+            with open(README, "w", encoding="utf-8") as f:
+                f.write(readme)
+            print("updated README.md results block")
         else:
-            readme = readme.rstrip() + "\n\n" + block + "\n"
-        with open(README, "w", encoding="utf-8") as f:
-            f.write(readme)
-        print("updated README.md results block")
+            # The README links to benchmarks/results/REPORT.md (written above) instead of
+            # embedding the full tables; add the markers back to embed them again.
+            print("README.md has no results markers; full results are in benchmarks/results/REPORT.md")
 
 
 if __name__ == "__main__":
