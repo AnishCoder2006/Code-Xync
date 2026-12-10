@@ -1,0 +1,64 @@
+{
+  "when": "2026-12-09T16:46:13.343Z",
+  "cap": 50,
+  "rateLimitPerMin": 10,
+  "results": [
+    {
+      "name": "queue cap exact under 200 concurrent (round 1)",
+      "ok": false,
+      "detail": {
+        "accepted": 194,
+        "http503": 6,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "queue cap exact under 200 concurrent (round 2)",
+      "ok": false,
+      "detail": {
+        "accepted": 194,
+        "http503": 6,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "queue cap exact under 200 concurrent (round 3)",
+      "ok": false,
+      "detail": {
+        "accepted": 192,
+        "http503": 8,
+        "other": 0,
+        "cap": 50
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 1)",
+      "ok": true,
+      "detail": {
+        "accepted": 10,
+        "http429": 40,
+        "limit": 10
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 2)",
+      "ok": false,
+      "detail": {
+        "accepted": 11,
+        "http429": 39,
+        "limit": 10
+      }
+    },
+    {
+      "name": "rate limit exact under 50 concurrent from one user (round 3)",
+      "ok": false,
+      "detail": {
+        "accepted": 11,
+        "http429": 39,
+        "limit": 10
+      }
+    }
+  ]
+}

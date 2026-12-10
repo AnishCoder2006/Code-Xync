@@ -6,6 +6,7 @@ See design doc sections 4 and 5.
 import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from app import telemetry
 from app.routes.search import router as search_router
 from app.routes.indexing import router as indexing_router, start_indexing_worker, stop_indexing_worker
 from app.routes.fix import router as fix_router
@@ -21,6 +22,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CodeSync AI Service", lifespan=lifespan)
+telemetry.setup(app)
 
 
 @app.get("/health")

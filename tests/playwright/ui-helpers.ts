@@ -20,7 +20,7 @@ export async function seedUsers(users: { id: string; name: string }[]) {
 export async function seedRoom(opts: {
   id: string;
   title: string;
-  language: "python" | "javascript";
+  language: "python" | "javascript" | "cpp" | "c" | (string & {});
   members: [string, Role][];
   text?: string;
 }) {
@@ -39,7 +39,7 @@ export async function seedRoom(opts: {
     await prisma.projectFile.create({
       data: {
         roomId: opts.id,
-        path: opts.language === "python" ? "main.py" : "main.js",
+        path: ({ python: "main.py", javascript: "main.js", cpp: "main.cpp", c: "main.c" } as Record<string, string>)[opts.language] ?? "main.txt",
         language: opts.language,
         yjsState: Buffer.from(Y.encodeStateAsUpdate(d)),
       },

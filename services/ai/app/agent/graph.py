@@ -29,6 +29,7 @@ INVARIANT (enforced, never bypassed):
 
 from __future__ import annotations
 
+from app import telemetry
 import json
 import logging
 import os
@@ -319,7 +320,9 @@ def node_generate_fix(state: AgentState) -> AgentState:
         )
 
     try:
-        llm_resp: LLMResponse = provider.generate(messages)
+        with telemetry.llm_span(type(provider).__name__, retry_count + 1) as rec:
+            llm_resp: LLMResponse = provider.generate(messages)
+            rec.done(llm_resp)
     except Exception as exc:
         logger.error("LLM generate failed: %s", exc)
         return {

@@ -1,0 +1,10 @@
+# Chaos-drill overlay (scripts/chaos.sh only; never in production): the sync nodes accept
+# `test-token-<userId>` so the drill's editors can connect without Clerk. Membership is
+# still checked against the database, and everything else stays in production mode.
+services:
+  sync1:
+    environment:
+      NODE_ENV: test
+  sync2:
+    environment:
+      NODE_ENV: test

@@ -79,8 +79,28 @@ def _lua_function_range(content: str, function_name: str):
     return None
 
 
+def _c_function_name(node) -> Optional[str]:
+    """C/C++ function_definition: the name sits in the declarator chain, e.g.
+    function_definition -> (pointer_/reference_declarator ->) function_declarator -> identifier
+    (or qualified_identifier `Foo::bar`, field_identifier, destructor_name, operator_name)."""
+    def inner(n):
+        # reference_declarator has no "declarator" field: take its declarator child.
+        nxt = n.child_by_field_name("declarator")
+        if nxt is None:
+            nxt = next((c for c in n.named_children if c.type.endswith("declarator")), None)
+        return nxt
+
+    decl = node.child_by_field_name("declarator")
+    while decl is not None and decl.type != "function_declarator":
+        decl = inner(decl)
+    if decl is None:
+        return None
+    name = decl.child_by_field_name("declarator")
+    return name.text.decode("utf-8") if name is not None else None
+
+
 def _name_matches(found: str, wanted: str) -> bool:
-    """Exact name, or the last part of a qualified one (Lua `M.div` / `M:div`)."""
+    """Exact name, or the last part of a qualified one (Lua `M.div` / `M:div`, C++ `Foo::bar`)."""
     return found == wanted or re.split(r"[.:]", found)[-1] == wanted
 
 
@@ -119,6 +139,9 @@ def find_function_range(
 
     target_node = None
     target_orig_text = ""
+    # C/C++: a qualified match (`Foo::bar` for "bar") is only used when no function has
+    # exactly the requested name.
+    c_qualified_match = None
 
     if parser:
         try:
@@ -126,7 +149,7 @@ def find_function_range(
             root = tree.root_node
 
             def search_node(node):
-                nonlocal target_node
+                nonlocal target_node, c_qualified_match
                 if target_node is not None:
                     return
 
@@ -141,6 +164,13 @@ def find_function_range(
 
                 # Standard function / method definition (node types per language)
                 if node.type in FUNCTION_NODE_TYPES.get(norm_lang, ("function_definition", "function_declaration", "method_definition")):
+                    if norm_lang in ("c", "cpp"):
+                        c_name = _c_function_name(node)
+                        if c_name == function_name:
+                            target_node = node
+                            return
+                        if c_name and c_qualified_match is None and _name_matches(c_name, function_name):
+                            c_qualified_match = node
                     name_child = node.child_by_field_name("name")
                     if name_child and _name_matches(name_child.text.decode("utf-8"), function_name):
                         # If wrapped by decorated_definition, prefer outer
@@ -161,6 +191,8 @@ def find_function_range(
                     search_node(c)
 
             search_node(root)
+            if target_node is None:
+                target_node = c_qualified_match
         except Exception:
             target_node = None
 

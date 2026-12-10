@@ -1,0 +1,23 @@
+# Build context for the root-context images (web, api, worker): keep it small and
+# never send secrets or local build output to the Docker daemon.
+**/node_modules
+**/.next
+**/.next-*
+**/dist
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/test-results
+**/playwright-report
+**/*.log
+**/tsconfig.tsbuildinfo
+.git
+.github
+.env
+.env.*
+!.env.example
+docs
+benchmarks/results/logs
+benchmarks/results/evidence
+apps/web/public/monaco

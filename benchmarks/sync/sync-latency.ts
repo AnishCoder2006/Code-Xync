@@ -24,10 +24,21 @@ import { startNode, startLB, killProc, wait } from "../../tests/playwright/helpe
 import { stats, writeResult, RunRecord, sleep } from "../lib/bench";
 
 const QUICK = process.argv.includes("--quick");
+/** --only <scenario name>: run one scenario (profiling). */
+const ONLY = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
+/** --tag <label>: suffix for result files (e.g. "batched") so before/after both stay. */
+const TAG = process.argv.includes("--tag") ? process.argv[process.argv.indexOf("--tag") + 1] : "";
+
+/** Total CPU ms of a sync node since it started (its /health `process.cpuMs`). */
+async function nodeLoad(port: number) {
+  const r = await fetch(`http://127.0.0.1:${port}/health`).then((x) => x.json() as Promise<any>);
+  return r.process as { cpuMs: number; eventLoopDelay5s: { p50Ms: number; p99Ms: number; maxMs: number } };
+}
 const P1 = 4111;
 const P2 = 4112;
 const LBP = 4110;
-const LOADERS = 4;
+/** Loader processes hosting the clients (B1 used 4; raise it to rule out client-side saturation). */
+const LOADERS = Number(process.env.B1_LOADERS || 4);
 const EDITS = QUICK ? 5 : 20;
 const WARMUP_EDITS = 5;
 const INTERVAL_MS = 1000;
@@ -113,9 +124,22 @@ async function oneRun(scn: (typeof SCENARIOS)[number], run: number, warmup: bool
 
     const edits = warmup ? WARMUP_EDITS : EDITS;
     const startAt = Date.now() + 1000;
+    const loadBefore = await Promise.all([nodeLoad(P1), nodeLoad(P2)]);
+    const wallBefore = Date.now();
     await Promise.all(loaders.map((l) => ask(l, { type: "go", startAt, edits, intervalMs: INTERVAL_MS }, "sent")));
+    // Event-loop delay of the last full 5 s window while the load is still on.
+    const eldUnderLoad = await Promise.all([nodeLoad(P1), nodeLoad(P2)]);
     await sleep(3000); // drain
     const parts = await Promise.all(loaders.map((l) => ask(l, { type: "collect" }, "done")));
+    const loadAfter = await Promise.all([nodeLoad(P1), nodeLoad(P2)]);
+    const wall = Date.now() - wallBefore;
+    // CPU % of one core over the measured window (go -> collect), per process.
+    const cpuPct = {
+      node1: Math.round(((loadAfter[0].cpuMs - loadBefore[0].cpuMs) / wall) * 100),
+      node2: Math.round(((loadAfter[1].cpuMs - loadBefore[1].cpuMs) / wall) * 100),
+      loaders: parts.map((p: any) => Math.round((p.cpuMs / p.wallMs) * 100)),
+    };
+    const eventLoopP99Ms = { node1: eldUnderLoad[0].eventLoopDelay5s.p99Ms, node2: eldUnderLoad[1].eventLoopDelay5s.p99Ms };
     loaders.forEach((l) => l.send({ type: "close" }));
 
     const all: Array<[number, number, number]> = parts.flatMap((p) => p.samples);
@@ -132,7 +156,8 @@ async function oneRun(scn: (typeof SCENARIOS)[number], run: number, warmup: bool
     const st = stats(lat);
     console.log(
       `  ${scn.name} ${warmup ? "warm-up" : "run " + run}: sent=${sent} delivered=${all.length}/${expected} ` +
-        `p50=${st.p50} p95=${st.p95} p99=${st.p99} ms (placement n1=${placement.node1} n2=${placement.node2} ?=${placement.unknown})`
+        `p50=${st.p50} p95=${st.p95} p99=${st.p99} ms (placement n1=${placement.node1} n2=${placement.node2} ?=${placement.unknown})\n` +
+        `    cpu% of one core: node1=${cpuPct.node1} node2=${cpuPct.node2} loaders=${cpuPct.loaders.join(",")}  event-loop p99 ms: node1=${eventLoopP99Ms.node1.toFixed(1)} node2=${eventLoopP99Ms.node2.toFixed(1)}`
     );
     return {
       run,
@@ -145,6 +170,8 @@ async function oneRun(scn: (typeof SCENARIOS)[number], run: number, warmup: bool
         deliveries_received: all.length,
         deliveries_missing: expected - all.length,
         placement,
+        cpu_percent_of_one_core: cpuPct,
+        event_loop_delay_p99_ms_under_load: eventLoopP99Ms,
         same_node: stats(sameNode),
         cross_node: stats(crossNode),
       },
@@ -162,11 +189,11 @@ async function main() {
   await wait(1500);
   const files: string[] = [];
   try {
-    for (const scn of SCENARIOS) {
+    for (const scn of SCENARIOS.filter((x) => !ONLY || x.name === ONLY)) {
       console.log(`\n[B1] ${scn.name}: ${scn.rooms} room(s) x ${scn.perRoom} clients, ${EDITS} edits/client @ ${INTERVAL_MS}ms`);
       const runs: RunRecord[] = [await oneRun(scn, 0, true, lb.log)];
       for (let r = 1; r <= RUNS; r++) runs.push(await oneRun(scn, r, false, lb.log));
-      const file = writeResult(`b1-sync-latency-${scn.name}`, {
+      const file = writeResult(`b1-sync-latency-${scn.name}${TAG ? "-" + TAG : ""}`, {
         title: `Sync edit-to-peer latency: ${scn.rooms} room(s) x ${scn.perRoom} clients`,
         sourceDirs: ["services/sync/src", "benchmarks/sync", "benchmarks/lib"],
         conditions: {

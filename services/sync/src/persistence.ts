@@ -20,6 +20,7 @@ import { prisma } from "./lib/prisma";
 import { NODE_ID, log, logErr } from "./node";
 import { redisPub, redisReady } from "./relay";
 import { docHasDataBeyond } from "./ydiff";
+import { templateFor } from "./templates";
 
 const redisUrl = process.env.REDIS_URL || "redis://localhost:6380";
 // Separate connection for the indexing stream (keeps its offline queue, so index
@@ -106,13 +107,26 @@ export async function loadRoomPersistence(roomId: string, doc: Y.Doc): Promise<R
     } else {
       const room = await prisma.room.findUnique({ where: { id: roomId } });
       const defaultLang = room?.defaultLang || "typescript";
-      const ext = defaultLang === "python" ? "py" : defaultLang === "typescript" ? "ts" : "js";
-      const defaultPath = `main.${ext}`;
+      const template = templateFor(defaultLang);
+      const defaultPath = template.file;
+      // Starter code goes into the INSERT itself, built in a scratch doc. If two nodes load
+      // this new room at once, the unique (roomId, path) key lets exactly one INSERT win; the
+      // loser discards its seed and loads the winner's state (catch below). Seeding the live
+      // doc on both nodes instead would make the CRDT merge two copies of the template.
+      let initialState: Uint8Array;
+      if (doc.getText("content").length === 0 && template.code) {
+        const seed = new Y.Doc();
+        seed.getText("content").insert(0, template.code);
+        initialState = Y.encodeStateAsUpdate(seed);
+      } else {
+        initialState = Y.encodeStateAsUpdate(doc);
+      }
       log(`Creating initial ProjectFile for room ${roomId} (${defaultPath})`);
       try {
         projectFile = await prisma.projectFile.create({
-          data: { roomId, path: defaultPath, language: defaultLang, yjsState: Buffer.from(Y.encodeStateAsUpdate(doc)) },
+          data: { roomId, path: defaultPath, language: defaultLang, yjsState: Buffer.from(initialState) },
         });
+        Y.applyUpdate(doc, initialState, ORIGIN_DB_LOAD);
       } catch (err: any) {
         if (err?.code !== "P2002") throw err;
         projectFile = await prisma.projectFile.findFirst({ where: { roomId }, orderBy: { path: "asc" } });

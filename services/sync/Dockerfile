@@ -10,4 +10,5 @@ RUN npx prisma generate --schema prisma/schema.prisma
 COPY . .
 RUN npm run build
 EXPOSE 4001
-CMD ["node", "dist/index.js"]
+# --require loads OpenTelemetry before the app (a no-op without OTEL_EXPORTER_OTLP_ENDPOINT).
+CMD ["node", "--require", "./dist/lib/telemetry.js", "dist/index.js"]

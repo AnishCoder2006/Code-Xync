@@ -37,6 +37,21 @@ CASES = {
         "local function add(a, b)\n  return a + b\nend",
         "return a - b",
     ),
+    # C++: a method Calc::add precedes the free function add; the exact name must win.
+    "cpp": (
+        "#include <bits/stdc++.h>\nusing namespace std;\n\nstruct Calc { int add(int a, int b); };\n"
+        "int Calc::add(int a, int b) { return a * b; }\n\n"
+        "int add(int a, int b) {\n    return a - b;\n}\n\n"
+        "int main() {\n    cout << add(1, 2) << '\\n';\n}\n",
+        "int add(int a, int b) {\n    return a + b;\n}",
+        "return a - b;",
+    ),
+    "c": (
+        "#include <stdio.h>\n\nint add(int a, int b) {\n    return a - b;\n}\n\n"
+        "int main(void) {\n    printf(\"%d\\n\", add(1, 2));\n    return 0;\n}\n",
+        "int add(int a, int b) {\n    return a + b;\n}",
+        "return a - b;",
+    ),
     "bash": (
         "add() {\n  echo $(( $1 - $2 ))\n}\n\nadd 1 2\n",
         "add() {\n  echo $(( $1 + $2 ))\n}",

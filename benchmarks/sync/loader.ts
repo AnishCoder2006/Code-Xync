@@ -79,6 +79,8 @@ function connect(url: string, c: { idx: number; userId: string; roomId: string }
 }
 
 let clients: Client[] = [];
+let cpuAtGo = process.cpuUsage();
+let wallAtGo = Date.now();
 
 process.on("message", async (msg: any) => {
   if (msg.type === "connect") {
@@ -92,6 +94,8 @@ process.on("message", async (msg: any) => {
     samples.length = 0;
     sent = 0;
     recording = true;
+    cpuAtGo = process.cpuUsage();
+    wallAtGo = Date.now();
     const { startAt, edits, intervalMs } = msg;
     await Promise.all(
       clients.map(
@@ -114,7 +118,8 @@ process.on("message", async (msg: any) => {
     process.send!({ type: "sent" });
   } else if (msg.type === "collect") {
     recording = false;
-    process.send!({ type: "done", samples, sent });
+    const cpu = process.cpuUsage(cpuAtGo);
+    process.send!({ type: "done", samples, sent, cpuMs: (cpu.user + cpu.system) / 1000, wallMs: Date.now() - wallAtGo });
   } else if (msg.type === "close") {
     clients.forEach((c) => c.ws.close());
     setTimeout(() => process.exit(0), 300);

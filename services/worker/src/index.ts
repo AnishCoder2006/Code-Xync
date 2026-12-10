@@ -5,6 +5,7 @@ import { promisify } from "util";
 import { runInDocker, runningContainers } from "./sandbox/dockerRunner";
 import { warmPool } from "./sandbox/warmPool";
 import { prisma } from "./lib/prisma";
+import { withJobSpan } from "./lib/tracing";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +18,7 @@ const activeContainers = new Set<string>();
 const worker = new Worker(
   "code_execution",
   async (job: Job) => {
-    const { code, language, roomId, files, command, isSnapshot } = job.data;
+    const { code, language, roomId, files, command, isSnapshot, stdin, batch, interactive, skipReady, userId, _otel } = job.data;
     const jobId = job.id as string;
     const containerName = `codesync-job-${jobId}`;
     activeContainers.add(containerName);
@@ -25,14 +26,29 @@ const worker = new Worker(
     console.log(`[worker] Executing job ${jobId} (attempt ${job.attemptsMade + 1}) for room ${roomId}`);
 
     try {
-      const result = await runInDocker(
+      const result = await withJobSpan(
+        _otel,
+        { "job.id": jobId, "job.language": language, "job.attempt": job.attemptsMade + 1, "job.kind": files ? "sandbox" : batch ? "batch" : interactive ? "interactive" : "run" },
+        () => runInDocker(
         jobId,
         roomId,
         code || "",
         language,
         redisConnection,
-        { files, command, isSnapshot: isSnapshot || !!files, enqueuedAt: job.timestamp, pickedAt: job.processedOn }
-      );
+        {
+          files,
+          command,
+          isSnapshot: isSnapshot || !!files,
+          enqueuedAt: job.timestamp,
+          pickedAt: job.processedOn,
+          stdin: typeof stdin === "string" && stdin.length > 0 ? stdin : undefined,
+          // Test-case batches have no terminal listening, so don't wait for its ready signal.
+          skipReady: !!batch || !!skipReady,
+          // Input typed live in the terminal; only the user who started the run may type.
+          interactive: !!interactive && !batch && !files && !(typeof stdin === "string" && stdin.length > 0),
+          ownerId: typeof userId === "string" ? userId : undefined,
+        }
+      ));
       return result;
     } finally {
       activeContainers.delete(containerName);
@@ -47,8 +63,18 @@ const worker = new Worker(
   }
 );
 
+/**
+ * Admission lease (services/api/src/lib/admission.ts): the API reserved one slot of
+ * execution capacity per job in ZSET admission:inflight. Give it back once the job is in a
+ * FINAL state. If this process dies first, the lease expires on its own (ADMISSION_LEASE_MS).
+ */
+const INFLIGHT_KEY = "admission:inflight";
+const releaseLease = (jobId: string) =>
+  redisConnection.zrem(INFLIGHT_KEY, jobId).catch((e) => console.warn(`[worker] lease release failed for ${jobId}:`, e.message));
+
 worker.on("completed", (job) => {
   console.log(`[worker] Job ${job.id} completed!`);
+  void releaseLease(job.id as string);
 });
 
 worker.on("failed", async (job, err) => {
@@ -61,6 +87,7 @@ worker.on("failed", async (job, err) => {
 
   // Only update DB and notify terminal when all retries are exhausted
   if (job.attemptsMade >= maxAttempts) {
+    void releaseLease(jobId);
     const { roomId } = job.data;
     const channel = `room:${roomId}:execution:${jobId}`;
 

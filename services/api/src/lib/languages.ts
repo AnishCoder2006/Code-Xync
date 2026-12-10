@@ -8,13 +8,13 @@
  * services/ai/app/agent/languages.py (tests/test-languages.ts checks they agree).
  */
 export const RUNNABLE_LANGUAGES = [
-  "python", "javascript", "typescript", "java", "ruby", "php", "perl", "lua", "bash",
+  "python", "javascript", "typescript", "java", "ruby", "php", "perl", "lua", "bash", "cpp", "c",
 ] as const;
 
 export const AI_FIX_LANGUAGES = RUNNABLE_LANGUAGES;
 
 export const EDIT_ONLY_LANGUAGES = [
-  "c", "cpp", "csharp", "go", "rust", "kotlin", "swift", "scala", "dart", "r", "julia",
+  "csharp", "go", "rust", "kotlin", "swift", "scala", "dart", "r", "julia",
   "elixir", "clojure", "fsharp", "objective-c", "pascal", "scheme", "vb", "powershell",
   "coffeescript", "solidity", "sql",
 ] as const;

@@ -2,7 +2,18 @@
 import { languageInfo } from "./languages";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
-export const SYNC_URL = process.env.NEXT_PUBLIC_SYNC_URL || "ws://localhost:4001";
+/**
+ * NEXT_PUBLIC_SYNC_URL may be absolute (ws://localhost:4001) or a same-origin path
+ * (/sync, behind Nginx in production). A path becomes ws(s)://<current host><path> in
+ * the browser, so one production image works on any domain. Sockets only open in the
+ * browser; on the server the raw value is kept and never used.
+ */
+function resolveSyncUrl(raw: string): string {
+  if (!raw.startsWith("/") || typeof window === "undefined") return raw;
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${window.location.host}${raw.replace(/\/$/, "")}`;
+}
+export const SYNC_URL = resolveSyncUrl(process.env.NEXT_PUBLIC_SYNC_URL || "ws://localhost:4001");
 
 export type GetToken = () => Promise<string | null>;
 
@@ -130,6 +141,21 @@ export type RunRecord = { jobId: string; status: string; runTimeMs: number | nul
 export type FixRecord = { id: string; prompt: string; status: string; attempts: number | null; costUsd: number | null; createdAt: string; user?: Who; room?: { id: string; title: string; language: string } };
 export type RoomHistory = { runs: RunRecord[]; aiFixes: FixRecord[] };
 export type Activity = { summary: { runs7d: number; aiFixes7d: number; accepted7d: number }; runs: RunRecord[]; aiFixes: FixRecord[] };
+
+export type FriendPerson = { id: string; name: string };
+export type Friend = FriendPerson & { since: string; sharedRooms: number; lastRunAt: string | null };
+export type FriendsData = {
+  me: { id: string; friendCode: string };
+  friends: Friend[];
+  incoming: { id: string; user: FriendPerson; sharedRooms: number; createdAt: string }[];
+  outgoing: { id: string; user: FriendPerson; createdAt: string }[];
+  suggestions: (FriendPerson & { sharedRooms: number })[];
+};
+export type FriendLinkPreview = { user: FriendPerson; status: "self" | "friends" | "pending" | "none" };
+
+/** The shareable link for a friend code, on whatever host the app is served from. */
+export const friendLink = (code: string) =>
+  `${typeof window !== "undefined" ? window.location.origin : ""}/friends/add/${encodeURIComponent(code)}`;
 
 export type SyncNode = {
   nodeId: string; ok: boolean; latencyMs: number; error?: string;

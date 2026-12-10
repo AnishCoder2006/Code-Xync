@@ -34,6 +34,8 @@ import * as urlModule from "url";
 import { authenticateSocket } from "./socketAuth";
 import { wholeLineOccurrences } from "./rangeMatch";
 import { NODE_ID, PORT, log, logErr } from "./node";
+import { fanoutMessages, inboundChanges, registerSyncGauges } from "./lib/metrics";
+import { monitorEventLoopDelay } from "perf_hooks";
 import {
   initRelay,
   subscribeRoom,
@@ -118,10 +120,16 @@ function createRoomState(roomId: string): RoomState {
   doc.on("update", (update: Uint8Array, origin: unknown) => {
     const isLocal = origin instanceof WebSocket || (typeof origin === "string" && LOCAL_STRING_ORIGINS.has(origin));
     const msg = encodeUpdateMsg(update);
+    let sent = 0;
     state.clients.forEach((c) => {
-      if (c !== origin) send(c, msg);
+      if (c !== origin) {
+        send(c, msg);
+        sent++;
+      }
     });
+    fanoutMessages.add(sent, { kind: "update" });
     if (isLocal) {
+      inboundChanges.add(1, { kind: "update" });
       void publishUpdate(roomId, update);
       markRoomDirty(roomId, doc);
     }
@@ -142,6 +150,8 @@ function createRoomState(roomId: string): RoomState {
     // y-websocket server, this keeps a lone client's connection from idling out.
     const msg = encodeAwarenessMsg(buf);
     state.clients.forEach((c) => send(c, msg));
+    fanoutMessages.add(state.clients.size, { kind: "awareness" });
+    if (origin instanceof WebSocket) inboundChanges.add(1, { kind: "awareness" });
     if (origin instanceof WebSocket || origin === ORIGIN_CLIENT_CLOSE) void publishAwareness(roomId, buf);
     // origin "redis" (peer) and "timeout" (outdated state expiry) are not re-published.
   });
@@ -220,6 +230,24 @@ const totalClients = () => {
   return n;
 };
 
+registerSyncGauges({ rooms: () => rooms.size, clients: totalClients, relay: relayStats, persist: persistStats });
+
+/**
+ * Process load for /health: total CPU time since start (callers diff two readings) and
+ * event-loop delay over the last completed 5 s window (a saturated node shows a high p99).
+ */
+const eld = monitorEventLoopDelay({ resolution: 10 });
+eld.enable();
+let eldWindow = { p50Ms: 0, p99Ms: 0, maxMs: 0 };
+setInterval(() => {
+  eldWindow = { p50Ms: eld.percentile(50) / 1e6, p99Ms: eld.percentile(99) / 1e6, maxMs: eld.max / 1e6 };
+  eld.reset();
+}, 5000).unref();
+const processLoad = () => {
+  const cpu = process.cpuUsage();
+  return { cpuMs: (cpu.user + cpu.system) / 1000, eventLoopDelay5s: eldWindow, rssMb: Math.round(process.memoryUsage().rss / 1048576) };
+};
+
 const readBody = (req: http.IncomingMessage) =>
   new Promise<string>((resolve, reject) => {
     let s = "";
@@ -254,6 +282,7 @@ const server = http.createServer(async (req, res) => {
       persistence: persistStats,
       viewer: viewerStats,
       control: controlStats,
+      process: processLoad(),
     };
     if (authed) {
       const roomDetails: Record<string, { clients: number }> = {};
@@ -399,7 +428,17 @@ control.on("message", (channel, raw) => {
   });
 });
 
-function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined) {
+/** Publisher for typed program input (a subscribed connection cannot publish). */
+let terminalPub: Redis | null = null;
+const MAX_INPUT_MESSAGE_BYTES = 4096;
+
+/**
+ * Terminal mode: streams one run's output to the browser, and relays what the user types
+ * back to the worker. Input messages are {type: "stdin", data, clientId} or {type: "eof"}.
+ * Viewers cannot send input; the worker additionally accepts input only from the user who
+ * started the run (it compares the userId stamped here, which comes from the verified token).
+ */
+function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined, userId: string, role: string) {
   if (!jobId) {
     ws.close(4000, "Missing jobId for terminal");
     return;
@@ -421,6 +460,32 @@ function handleTerminal(ws: WebSocket, roomId: string, jobId: string | undefined
     subscriber.unsubscribe(channel).catch(() => {});
     subscriber.quit().catch(() => {});
   };
+  ws.on("message", (raw) => {
+    if (role === "VIEWER") return;
+    const text = raw.toString();
+    if (text.length > MAX_INPUT_MESSAGE_BYTES * 2) return;
+    let m: { type?: string; data?: unknown; clientId?: unknown };
+    try { m = JSON.parse(text); } catch { return; }
+    if (m.type !== "stdin" && m.type !== "eof") return;
+    if (m.type === "stdin" && (typeof m.data !== "string" || Buffer.byteLength(m.data) > MAX_INPUT_MESSAGE_BYTES)) return;
+    if (!terminalPub) {
+      terminalPub = new Redis(process.env.REDIS_URL || "redis://localhost:6380");
+      terminalPub.on("error", () => {});
+    }
+    const clientId = typeof m.clientId === "string" ? m.clientId.slice(0, 64) : undefined;
+    // Append to the run's input list, then notify. Pub/sub alone would drop anything typed
+    // before the worker subscribes (e.g. while the container starts); the list keeps it,
+    // in order, until the worker drains it.
+    const entry = JSON.stringify({ userId, clientId, type: m.type, ...(m.type === "stdin" ? { data: m.data } : {}) });
+    const listKey = `execution:stdin:${jobId}`;
+    void terminalPub
+      .multi()
+      .rpush(listKey, entry)
+      .expire(listKey, 600)
+      .publish(`${channel}:stdin`, "1")
+      .exec()
+      .catch(() => {});
+  });
   ws.on("close", () => {
     log(`Terminal client disconnected for job ${jobId}`);
     cleanup();
@@ -433,7 +498,7 @@ wss.on("connection", (ws: WebSocket, request: http.IncomingMessage, clientInfo: 
   const readOnly = role === "VIEWER";
   const parsedUrl = urlModule.parse(request.url || "", true);
   if (parsedUrl.query.mode === "terminal") {
-    handleTerminal(ws, roomId, parsedUrl.query.jobId as string | undefined);
+    handleTerminal(ws, roomId, parsedUrl.query.jobId as string | undefined, userId, role);
     return;
   }
 
