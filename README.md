@@ -90,12 +90,15 @@ after. Every number links to the file it comes from.
   which would have opened a ticket.
 - **Chaos drill:** `bash scripts/chaos.sh` kills a sync node, restarts Redis and kills the worker mid-job, all under
   live editing (an editor every 100 ms on each node, plus an API prober).
-  - **Across every run:** 0 edits lost or duplicated (2,044 / 3,570 / 3,830 edits), all four replicas identical
-    afterwards, 0 API 5xx, and 0 leaked admission leases.
-  - **Sync node killed:** the client reconnects through the LB to the surviving node in 0.5–1 s.
-  - **Redis restarted:** pub/sub-relay recovery is complete because anti-entropy runs on resubscribe.
-  - **Worker killed with 3 programs running:** BullMQ stalled-job detection re-runs them after restart, and all 3
-    passed when Docker was healthy.
+  - **Final run ([`chaos-report.md`](benchmarks/results/chaos-report.md)):** PASS. 0 of 2,368 edits lost or
+    duplicated, and all four replicas identical 1 s after the writers stopped. Edit propagation stayed **p95 9–11 ms
+    in every phase**, so the objective was met throughout. 0 API 5xx.
+  - **Sync node killed:** the editor reconnected through the LB in 0.6 s, and edits flowed both ways within the
+    objective again **103 ms** after the kill.
+  - **Redis restarted:** recovered in 53 ms. Anti-entropy on resubscribe repairs the pub/sub relay.
+  - **Worker killed with 3 programs running:** BullMQ stalled-job detection re-ran all 3, and all 3 **passed** with
+    correct output. 0 admission leases leaked, 0 containers left behind.
+  - **Earlier runs:** 0 edits lost in each of them (2,044 / 3,570 / 3,830 edits).
 - **What the drill found:** the run limit counted *container start*, so programs well inside the limit were
   reported as `timeout` whenever the host was busy, and always during recovery.
 - **Fix:** a 1-line `/bin/sh` wrapper writes a start marker and then `exec`s the program. The program clock starts

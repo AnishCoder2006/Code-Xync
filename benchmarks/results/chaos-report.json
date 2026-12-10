@@ -1,0 +1,238 @@
+{
+  "at": "2026-12-10T12:15:51.978Z",
+  "commit": "9867c65",
+  "ok": true,
+  "editors": {
+    "typingIntervalMs": 100,
+    "sent": 2368,
+    "reconnects": {
+      "A": 1,
+      "B": 0
+    }
+  },
+  "convergence": {
+    "converged": true,
+    "convergeMs": 1011,
+    "present": 2368,
+    "lost": 0,
+    "lostIds": [],
+    "duplicates": 0
+  },
+  "phases": [
+    {
+      "phase": "baseline",
+      "fault": "none",
+      "delivered": 369,
+      "p50Ms": 7,
+      "p95Ms": 11,
+      "maxMs": 23,
+      "longestGapMs": null,
+      "recoveryMs": null,
+      "propagationObjectiveMet": true,
+      "apiProbes": 38,
+      "apiErrors": 0
+    },
+    {
+      "phase": "kill sync2 (A's node), 15 s down",
+      "fault": "docker kill sync2; start after 15 s",
+      "delivered": 764,
+      "p50Ms": 6,
+      "p95Ms": 10,
+      "maxMs": 522,
+      "longestGapMs": 623,
+      "recoveryMs": 103,
+      "propagationObjectiveMet": true,
+      "apiProbes": 80,
+      "apiErrors": 0,
+      "placement": {
+        "chaos-b-1796904951978": "sync1",
+        "chaos-a-1796904951978": "sync2"
+      },
+      "victim": "sync2"
+    },
+    {
+      "phase": "restart redis",
+      "fault": "docker compose restart redis",
+      "delivered": 578,
+      "p50Ms": 6,
+      "p95Ms": 9,
+      "maxMs": 44,
+      "longestGapMs": 146,
+      "recoveryMs": 53,
+      "propagationObjectiveMet": true,
+      "apiProbes": 61,
+      "apiErrors": 0
+    },
+    {
+      "phase": "kill worker mid-job",
+      "fault": "3 runs executing; docker kill worker; start after 5 s",
+      "delivered": 448,
+      "p50Ms": 6,
+      "p95Ms": 10,
+      "maxMs": 21,
+      "longestGapMs": 160,
+      "recoveryMs": 38,
+      "propagationObjectiveMet": true,
+      "apiProbes": 47,
+      "apiErrors": 0,
+      "jobs": [
+        {
+          "jobId": "d62c095e-ae41-4658-b3d1-07681f12f64e",
+          "admitted": true,
+          "t0": 1796905059373,
+          "status": "passed",
+          "stdoutOk": true,
+          "attemptsMade": 1,
+          "doneMs": 18459,
+          "containerStartMs": 1010
+        },
+        {
+          "jobId": "32d433ca-3d6f-4329-9132-2955e681ee95",
+          "admitted": true,
+          "t0": 1796905059375,
+          "status": "passed",
+          "stdoutOk": true,
+          "attemptsMade": 1,
+          "doneMs": 18459,
+          "containerStartMs": 890
+        },
+        {
+          "jobId": "92b35144-546d-4634-b29f-15c9fac6e5af",
+          "admitted": true,
+          "t0": 1796905059378,
+          "status": "passed",
+          "stdoutOk": true,
+          "attemptsMade": 1,
+          "doneMs": 18458,
+          "containerStartMs": 976
+        }
+      ],
+      "inflightAfter": 0,
+      "sandboxContainersAtKill": 3,
+      "sandboxContainersLeftAfter": 0
+    }
+  ],
+  "sloEvents": {
+    "apiRequests": 251,
+    "api5xx": 0,
+    "jobsFinished": 3,
+    "jobsPlatformError": 0,
+    "containerStarts": 3,
+    "containerStartsWithin2s": 3
+  },
+  "sloBurnRates": {
+    "apiAvailability10m": 0,
+    "runSuccess10m": null,
+    "runStartLatency10m": null
+  },
+  "alerts": [
+    {
+      "rule": "SLO burn (fast): API availability",
+      "state": "inactive",
+      "health": "ok"
+    },
+    {
+      "rule": "SLO burn (slow): API availability",
+      "state": "inactive",
+      "health": "ok"
+    },
+    {
+      "rule": "SLO burn (fast): Run success (platform errors)",
+      "state": "inactive",
+      "health": "ok"
+    },
+    {
+      "rule": "SLO burn (slow): Run success (platform errors)",
+      "state": "inactive",
+      "health": "ok"
+    },
+    {
+      "rule": "SLO burn (fast): Run start latency (container start <= 2 s)",
+      "state": "inactive",
+      "health": "ok"
+    },
+    {
+      "rule": "SLO burn (slow): Run start latency (container start <= 2 s)",
+      "state": "inactive",
+      "health": "ok"
+    }
+  ],
+  "events": [
+    {
+      "t": "2.2s",
+      "what": "editor A synced"
+    },
+    {
+      "t": "2.2s",
+      "what": "editor B synced"
+    },
+    {
+      "t": "12.3s",
+      "what": "--- baseline"
+    },
+    {
+      "t": "33.5s",
+      "what": "--- kill sync2 (A's node), 15 s down"
+    },
+    {
+      "t": "33.5s",
+      "what": "placement A=sync2 B=sync1; killing sync2"
+    },
+    {
+      "t": "33.7s",
+      "what": "editor A disconnected"
+    },
+    {
+      "t": "34.3s",
+      "what": "editor A synced"
+    },
+    {
+      "t": "50.1s",
+      "what": "sync2 started"
+    },
+    {
+      "t": "75.1s",
+      "what": "--- restart redis"
+    },
+    {
+      "t": "76.6s",
+      "what": "redis restarted"
+    },
+    {
+      "t": "106.7s",
+      "what": "--- kill worker mid-job"
+    },
+    {
+      "t": "109.6s",
+      "what": "worker killed with 3 sandbox container(s) running"
+    },
+    {
+      "t": "115.0s",
+      "what": "worker started"
+    },
+    {
+      "t": "125.9s",
+      "what": "jobs: {\"jobs\":[{\"jobId\":\"d62c095e-ae41-4658-b3d1-07681f12f64e\",\"admitted\":true,\"t0\":1796905059373,\"status\":\"passed\",\"stdoutOk\":true,\"attemptsMade\":1,\"doneMs\":18459,\"containerStartMs\":1010},{\"jobId\":\"32d433ca-3d6f-4329-9132-2955e681ee95\",\"admitted\":true,\"t0\":1796905059375,\"status\":\"passed\",\"stdoutOk\":true,\"attemptsMade\":1,\"doneMs\":18459,\"containerStartMs\":890},{\"jobId\":\"92b35144-546d-4634-b29f-15c9fac6e5af\",\"admitted\":true,\"t0\":1796905059378,\"status\":\"passed\",\"stdoutOk\":true,\"attemptsMade\":1,\"doneMs\":18458,\"containerStartMs\":976}],\"inflightAfter\":0}"
+    },
+    {
+      "t": "131.1s",
+      "what": "writers stopped; waiting for convergence"
+    },
+    {
+      "t": "132.1s",
+      "what": "converged=true in 1011 ms; sent=2368 present=2368 lost=0 duplicates=0"
+    },
+    {
+      "t": "132.1s",
+      "what": "waiting 65 s for the last metric export"
+    },
+    {
+      "t": "132.1s",
+      "what": "editor A disconnected"
+    },
+    {
+      "t": "132.1s",
+      "what": "editor B disconnected"
+    }
+  ]
+}
