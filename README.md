@@ -262,5 +262,5 @@ docs/                SLOs, progress log, screenshots
 ---
 
 <div align="center">
-Built by <a href="https://github.com/AnishCoder2006">Anish</a>
+Built by <a href="https://github.com/AnishCoder2006">Anish</a> · <a href="https://anish-sh.vercel.app">Portfolio</a>
 </div>
