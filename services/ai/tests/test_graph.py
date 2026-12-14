@@ -62,6 +62,11 @@ SANDBOX_FAIL = {
 }
 
 
+# The sandbox result is stubbed, but a fix only counts as "verified" when a test command ran
+# (since 652296a; without one the status is "unverified_no_test").
+TEST_COMMAND = ["python", "-m", "pytest", "-q", "test_pagination.py"]
+
+
 def make_provider(responses: List[Any]) -> MockLLMProvider:
     p = MockLLMProvider()
     p.set_responses(responses)
@@ -91,6 +96,7 @@ class TestHappyPath:
                 language="python",
                 file_path="pagination.py",
                 llm_provider=provider,
+                test_command=TEST_COMMAND,
             )
 
         assert result["status"] == "verified", f"Expected verified, got: {result}"
@@ -118,6 +124,7 @@ class TestRetryLoop:
                 base_version="latest",
                 language="python",
                 llm_provider=provider,
+                test_command=TEST_COMMAND,
             )
 
         assert result["status"] == "verified"
@@ -243,6 +250,7 @@ def calculate_page_offset(page: int, size: int) -> int:
                 base_version="latest",
                 language="python",
                 llm_provider=provider,
+                test_command=TEST_COMMAND,
             )
 
         # The system prompt message should contain the untrusted-code delimiter
@@ -372,6 +380,7 @@ class TestLLMParseErrorRetries:
                 base_version="latest",
                 language="python",
                 llm_provider=provider,
+                test_command=TEST_COMMAND,
             )
 
         # Should have recovered on retry
@@ -394,3 +403,23 @@ class TestLLMParseErrorRetries:
             )
 
         assert result["status"] == "exhausted"
+
+
+class TestNoTestCommand:
+    """A fix that passes review but has no test to run is not called verified."""
+
+    def test_passing_fix_without_test_command_is_unverified(self):
+        provider = make_provider([FIXED_JSON])
+        with patch_sandbox(SANDBOX_PASS):
+            result = run_agent(
+                room_id="room-1",
+                prompt="Fix the page offset bug",
+                base_text=SIMPLE_CODE,
+                base_version="latest",
+                language="python",
+                file_path="pagination.py",
+                llm_provider=provider,
+            )
+
+        assert result["status"] == "unverified_no_test", f"got: {result}"
+        assert result["diff_patch"], "the fix is still returned for a person to review"
