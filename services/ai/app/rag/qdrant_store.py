@@ -35,7 +35,8 @@ class QdrantStore:
         self.url = url or os.getenv("QDRANT_URL", "http://localhost:6333")
         self.collection_name = collection_name
         self.vector_size = vector_size
-        self.client = QdrantClient(url=self.url)
+        # ":memory:" runs qdrant-client's local mode in this process (tests; no server needed).
+        self.client = QdrantClient(location=":memory:") if self.url == ":memory:" else QdrantClient(url=self.url)
         self.init_collection()
 
     def init_collection(self):

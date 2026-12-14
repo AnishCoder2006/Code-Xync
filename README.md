@@ -215,6 +215,7 @@ The script uses a Cloudflare quick tunnel to Nginx only, so internal routes, Gra
 
 | Suite | Command | What it proves |
 |---|---|---|
+| Builds and unit tests, one command | `npm test` | Every service builds and every unit test passes from a fresh clone, with no Docker, database or keys ([TESTING.md](TESTING.md)). |
 | Deploy smoke | `bash scripts/deploy-smoke.sh` | A clean production build comes up healthy. Includes 30+ checks: routing, auth, each language, interactive input, leases, the template race. |
 | Chaos drill | `bash scripts/chaos.sh` | No edit is lost and every service recovers from node, Redis and worker failures. |
 | Real-browser sync | `cd tests/playwright && NODE_ENV=test npx playwright test` | Convergence, offline editing, node kill, cross-node accept (passes 3 runs in a row). |
@@ -245,10 +246,14 @@ docs/                SLOs, progress log, screenshots
 
 ## Documentation
 
+- [ARCHITECTURE.md](ARCHITECTURE.md): the services, how a request flows, and the key decisions
+- [docs/decisions/](docs/decisions/): short records of five design decisions
+- [TESTING.md](TESTING.md): the one-command test run, and the suites that need running services or keys
 - [docs/SLO.md](docs/SLO.md): service level objectives and the alerting policy
 - [benchmarks/results/REPORT.md](benchmarks/results/REPORT.md): every benchmark, with its conditions
 - [benchmarks/results/chaos-report.md](benchmarks/results/chaos-report.md): the latest chaos drill
 - [docs/PROGRESS.md](docs/PROGRESS.md): a dated log of every change and how it was verified
+- [PROVENANCE.md](PROVENANCE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): authorship, AI assistance, and third-party material
 
 ## Limitations
 
@@ -258,6 +263,11 @@ docs/                SLOs, progress log, screenshots
 - **Numbers come from one machine.** All latencies were measured on a single laptop, with no network between
   services.
 - **"Verified" means the tests pass.** An AI fix that passes a case's tests can still be incomplete.
+
+## License
+
+Copyright (c) 2026 Anish S H. All rights reserved. See [LICENSE](LICENSE). Third-party material keeps its own
+license, as listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 

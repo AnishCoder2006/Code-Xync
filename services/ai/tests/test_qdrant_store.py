@@ -5,6 +5,8 @@ Unit tests for app.rag.qdrant_store:
 - delete_file removes points
 """
 
+import os
+
 import pytest
 from app.rag.chunker import CodeChunk
 from app.rag.embedder import DummyEmbedder
@@ -17,7 +19,10 @@ embedder = DummyEmbedder(dimension=384)
 def store():
     # Use dedicated test collection
     test_collection = "test_codesync_chunks"
-    s = QdrantStore(collection_name=test_collection, vector_size=384)
+    # In-process Qdrant by default, so no server is needed. Set QDRANT_TEST_URL (for example
+    # http://localhost:6333) to run the same tests against a real server.
+    url = os.getenv("QDRANT_TEST_URL", ":memory:")
+    s = QdrantStore(url=url, collection_name=test_collection, vector_size=384)
     yield s
     try:
         s.client.delete_collection(test_collection)

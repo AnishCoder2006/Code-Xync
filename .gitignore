@@ -31,3 +31,6 @@ tests/playwright/.pw-ui-pids
 infra/docker/.smoke.env
 # Throwaway env written by scripts/chaos.sh
 infra/docker/.chaos.env
+
+# TypeScript incremental build cache (written by every typecheck)
+*.tsbuildinfo

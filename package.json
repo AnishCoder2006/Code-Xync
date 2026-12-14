@@ -10,7 +10,8 @@
   ],
   "scripts": {
     "dev:infra": "docker compose -f infra/docker/docker-compose.yml up -d",
-    "db:migrate": "cd prisma && npx prisma migrate dev"
+    "db:migrate": "cd prisma && npx prisma migrate dev",
+    "test": "bash scripts/test-all.sh"
   },
   "devDependencies": {
     "@prisma/config": "^7.10.0"
