@@ -39,11 +39,15 @@ jobs:
           cache-dependency-path: services/ai/requirements.txt
       - name: AI service unit tests
         working-directory: services/ai
-        # test_graph.py: 4 known stale expectations (docs/PROGRESS.md); test_embedder.py
-        # downloads a model; test_qdrant_store.py needs a Qdrant server.
+        # All of tests/: Qdrant runs in-process (":memory:"), the LLM is the mock provider and the
+        # sandbox is stubbed, so no server, model download or API key is needed.
         run: |
           pip install -r requirements.txt
-          python -m pytest -q tests/test_chunker.py tests/test_edit_applier.py tests/test_edit_applier_languages.py tests/test_stale_check.py
+          python -m pytest -q tests/
+      - name: Code formatter tests (pure functions)
+        run: npx tsx tests/test-format.ts
+      - name: Sync service schema copy is current
+        run: npm run prisma:check-schema -w services/sync
 
   compose-build:
     # Plan 3.3: every production image builds from a clean checkout.
